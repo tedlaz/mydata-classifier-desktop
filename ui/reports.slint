@@ -1,0 +1,571 @@
+import { Button, ComboBox, LineEdit, Palette, ScrollView, Switch } from "std-widgets.slint";
+import { Chip, Card, Cell, Col, Tone, PdfButton } from "common.slint";
+
+// `cells`: ποσά με τη σειρά των στηλών. `period` −1 = γραμμή συνόλων, δεν ανοίγει.
+export struct YearRow { label: string, kind: string, income: bool, cells: [string], period: int, current: bool, negative: bool }
+export struct Figure { label: string, value: string, tone: int }
+// Έντυπο Φ2, σε px του πρωτοτύπου. align: 0 αριστερά, 1 κέντρο, 2 δεξιά.
+export struct Mark {
+    x: float, y: float, w: float, h: float, text: string, label: string, size: float, spacing: float,
+    bold: bool, italic: bool, mono: bool, pay: bool, color: color, align: int,
+}
+export struct Area { x: float, y: float, w: float, h: float, color: color }
+export struct Stroke { x: float, y: float, w: float, h: float, thick: float }
+
+component YearLine inherits FocusScope {
+    in property <YearRow> line;
+    property <bool> summary: root.line.period < 0;
+    // Η γραμμή «Διαφορά» έχει το χρώμα του προσήμου της.
+    property <color> tint: Tone.ink(root.line.income ? 1 : root.line.kind == "Έξοδα" ? 2 : root.line.negative ? 8 : 1);
+    callback opened();
+    height: 26px;
+    enabled: !root.summary;
+    key-pressed(event) => {
+        if (event.text == Key.Return || event.text == " ") { root.opened(); return accept; }
+        reject
+    }
+    Rectangle {
+        background: touch.has-hover || root.has-focus ? Palette.control-background : root.summary ? Palette.alternate-background : transparent;
+        border-width: root.has-focus ? 1px : 0px;
+        border-color: Palette.accent-background;
+        accessible-role: button;
+        accessible-enabled: !root.summary;
+        accessible-label: root.line.label + " " + root.line.kind + ", καθαρή αξία " + root.line.cells[0] + ", ΦΠΑ " + root.line.cells[2];
+        accessible-action-default => { if (!root.summary) { root.opened(); } }
+        Rectangle { x: 0px; width: 4px; background: tint; }
+        // Διαχωρισμός περιόδων.
+        if root.line.income: Rectangle { y: 0px; height: 1px; background: Palette.border; }
+        touch := TouchArea { enabled: !root.summary; mouse-cursor: pointer; clicked => { root.opened(); } }
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px + Col.scrollbar;
+            spacing: 8px;
+            Cell { width: 100px; text: root.line.income ? root.line.label : ""; font-weight: root.line.current || root.summary ? 600 : 400; }
+            Cell { width: 60px; text: root.line.kind; font-weight: 600; color: tint; }
+            // 0 = καθαρή αξία, 1 = υπόλοιπο
+            for c[i] in root.line.cells: Cell { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; right: true; text: c; font-weight: root.summary || i == 1 ? 600 : 400; color: i == 0 ? tint : i == 1 ? Tone.ink(root.line.negative ? 8 : 1) : Palette.foreground; }
+        }
+    }
+}
+
+// Ποσό που ανοίγει τα παραστατικά του.
+component AmountCell inherits Rectangle {
+    in property <string> text;
+    in property <string> what;
+    in property <int> tone;
+    in property <bool> bold;
+    in property <bool> tinted;
+    callback clicked();
+    property <bool> live: root.text != "";
+    background: touch.has-hover ? Tone.ink(root.tone).with-alpha(0.25) : root.tinted ? Tone.soft(root.tone) : transparent;
+    border-width: keys.has-focus ? 2px : 0px;
+    border-color: Tone.ink(root.tone);
+    accessible-role: button;
+    accessible-enabled: root.live;
+    accessible-label: root.what + ": " + (root.live ? root.text : "0,00");
+    accessible-action-default => { if (root.live) { root.clicked(); } }
+    touch := TouchArea { enabled: root.live; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    keys := FocusScope {
+        enabled: root.live;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    Cell { x: 0px; width: parent.width - 10px; height: 100%; right: true; text: root.live ? root.text : "–"; opacity: root.live ? 1 : 0.4; font-weight: root.bold ? 700 : 400; color: root.live ? Tone.ink(root.tone) : Palette.foreground; }
+}
+
+// Ανάλυση Ε3. style: 0 ενότητα, 1 λογαριασμός, 2 σύνολο, 3 υποενότητα, 4 απλή γραμμή.
+export struct E3Line { style: int, tone: int, code: string, name: string, detail: string, count: string, amount: string, account: int, asset: bool, depreciation: bool }
+// style: 0 γραμμή, 1 μερικό σύνολο, 2 τελικό, 3 επικεφαλίδα
+export struct E3Result { style: int, label: string, note: string, amount: string }
+export struct E3Page { title: string, lines: [E3Line], profit: [E3Result], warning: string, tax: [E3Result], tax-note: string, note: string }
+
+component E3Results inherits Rectangle {
+    in property <[E3Result]> rows;
+    in property <int> tone;
+    background: Tone.soft(root.tone);
+    border-radius: 6px;
+    VerticalLayout {
+        padding: 10px; padding-left: 14px; padding-right: 14px;
+        for r in root.rows: Rectangle {
+            if r.style == 1 || r.style == 2: Rectangle { y: 0px; height: 1px; background: Tone.ink(root.tone); opacity: 0.4; }
+            HorizontalLayout {
+                padding-top: 5px; padding-bottom: 5px;
+                spacing: 6px;
+                Text { text: r.label; font-weight: r.style != 0 ? 700 : 400; font-size: r.style == 2 ? 16px : 14px; color: r.style == 2 ? Tone.ink(root.tone) : Palette.foreground; vertical-alignment: center; }
+                Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: r.note; font-size: 12px; opacity: 0.75; overflow: elide; vertical-alignment: center; }
+                Text { text: r.amount; horizontal-alignment: right; font-weight: r.style != 0 ? 700 : 600; font-size: r.style == 2 ? 18px : 14px; color: r.style == 2 ? Tone.ink(root.tone) : Palette.foreground; vertical-alignment: center; }
+            }
+        }
+    }
+}
+
+component E3Row inherits Rectangle {
+    in property <E3Line> line;
+    callback opened();
+    background: root.line.style == 0 ? Tone.soft(root.line.tone) : root.line.asset ? Tone.soft(2) : root.line.style == 2 ? Palette.alternate-background : transparent;
+    Rectangle { y: 0px; height: root.line.style == 2 ? 2px : 1px; background: root.line.style == 2 ? Tone.ink(root.line.tone) : Palette.border; opacity: root.line.style == 2 ? 1 : 0.5; }
+    if root.line.style == 0: Rectangle { x: 0px; width: 5px; background: Tone.ink(root.line.tone); }
+    HorizontalLayout {
+        padding-left: 14px; padding-right: 0px;
+        spacing: 10px;
+        if root.line.style == 1 || root.line.style == 4: Cell { width: 110px; text: root.line.code; font-weight: 700; color: Tone.ink(6); }
+        VerticalLayout {
+            horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+            padding-top: root.line.style == 0 ? 9px : 6px; padding-bottom: 6px;
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Text {
+                    text: root.line.name;
+                    font-weight: root.line.style == 1 || root.line.style == 4 ? 400 : 700;
+                    color: root.line.style == 0 ? Tone.ink(root.line.tone) : Palette.foreground;
+                    overflow: elide;
+                }
+                if root.line.style != 1 && root.line.detail != "": Text { text: root.line.detail; font-size: 12px; opacity: 0.75; vertical-alignment: center; }
+                if root.line.depreciation: Chip { text: "απόσβεση"; tone: 4; }
+            }
+            if root.line.style == 1: Text { text: root.line.detail; font-size: 12px; opacity: 0.7; overflow: elide; }
+        }
+        if root.line.style == 1: Cell { width: 90px; right: true; text: root.line.count; }
+        if root.line.style == 1: AmountCell {
+            width: 150px;
+            text: root.line.amount;
+            tone: root.line.tone;
+            bold: true;
+            what: root.line.code + " " + root.line.detail;
+            clicked => { root.opened(); }
+        }
+        if root.line.style != 1 && root.line.amount != "": Cell { width: 140px; right: true; text: root.line.amount; font-weight: root.line.style == 2 ? 700 : 600; color: root.line.style == 2 ? Tone.ink(root.line.tone) : Palette.foreground; }
+        if root.line.style != 1: Rectangle { width: 0px; }
+    }
+}
+
+component E3View inherits ScrollView {
+    in property <E3Page> data;
+    callback opened(int);
+    VerticalLayout {
+        padding-right: Col.scrollbar;
+        spacing: 12px;
+        alignment: start;
+        Card {
+            clip: true;
+            VerticalLayout {
+                padding: 1px;
+                Rectangle {
+                    height: 36px;
+                    background: Tone.ink(4);
+                    Cell { x: 14px; width: parent.width - 14px; height: 100%; text: data.title; color: Tone.on-ink; font-size: 15px; font-weight: 700; }
+                }
+                HorizontalLayout {
+                    height: 32px;
+                    padding-left: 14px; padding-right: 10px;
+                    spacing: 10px;
+                    Cell { width: 110px; text: "Ε3"; font-weight: 600; }
+                    Cell { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "Περιγραφή · κατηγορία"; font-weight: 600; }
+                    Cell { width: 90px; right: true; text: "Παραστατικά"; font-weight: 600; }
+                    Cell { width: 140px; right: true; text: "Ποσό"; font-weight: 600; }
+                }
+                for l in data.lines: E3Row { line: l; opened => { root.opened(l.account); } }
+            }
+        }
+        E3Results { rows: data.profit; tone: 4; }
+        if data.warning != "": Rectangle {
+            background: Tone.soft(5);
+            border-radius: 6px;
+            VerticalLayout { padding: 10px; padding-left: 14px; padding-right: 14px; Text { text: data.warning; wrap: word-wrap; color: Tone.ink(5); } }
+        }
+        E3Results { rows: data.tax; tone: 3; }
+        Text { text: data.tax-note; wrap: word-wrap; font-size: 12px; opacity: 0.75; }
+        if data.note != "": Text { text: data.note; wrap: word-wrap; font-size: 12px; opacity: 0.75; }
+    }
+}
+
+export component YearPage inherits VerticalLayout {
+    in property <[string]> years;
+    in-out property <int> year;
+    in-out property <bool> quarterly;
+    in-out property <bool> unclassified;
+    in property <int> unclassified-count;
+    in property <[Figure]> figures;
+    // Έσοδα − κόστος − έξοδα − αποσβέσεις = κέρδος, το τελευταίο.
+    in property <[Figure]> profit;
+    in property <string> assets;
+    in property <string> profit-note;
+    in property <[YearRow]> rows;
+    in property <[YearRow]> totals;
+    callback changed();
+    callback opened(int, bool);
+    // 0 = το βιβλίο, 1 = Ανάλυση Ε3
+    in-out property <int> tab;
+    in property <E3Page> e3;
+    callback account-opened(int);
+    callback save();
+
+    property <[string]> columns: ["Καθαρή αξία", "Υπόλοιπο", "ΦΠΑ", "Παρακρ.", "Λοιποί φόροι", "Ψηφ. τέλος", "Τέλη", "Κρατήσεις", "Τρίτων"];
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 8px;
+        ComboBox { width: 100px; accessible-label: "Έτος"; model: root.years; current-index <=> root.year; selected => { root.changed(); } }
+        Button { text: "Ανά μήνα"; primary: root.tab == 0 && !root.quarterly; clicked => { root.tab = 0; root.quarterly = false; root.changed(); } }
+        Button { text: "Ανά τρίμηνο"; primary: root.tab == 0 && root.quarterly; clicked => { root.tab = 0; root.quarterly = true; root.changed(); } }
+        Button { text: "Ανάλυση Ε3"; primary: root.tab == 1; clicked => { root.tab = 1; } }
+        Rectangle { width: 8px; }
+        if root.tab == 0: Switch { text: "Και τα αχαρακτήριστα (" + root.unclassified-count + ")"; checked <=> root.unclassified; toggled => { root.changed(); } }
+        Rectangle { horizontal-stretch: 1; }
+        if root.tab == 1: PdfButton { clicked => { root.save(); } }
+    }
+    if root.tab == 1: E3View { vertical-stretch: 1; data: root.e3; opened(i) => { root.account-opened(i); } }
+    if root.tab == 0: HorizontalLayout {
+        spacing: 10px;
+        for f in root.figures: Card {
+            preferred-width: 0px;
+            clip: true;
+            horizontal-stretch: 1;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 2px;
+                Text { text: f.label; opacity: 0.7; overflow: elide; }
+                Text { text: f.value; font-size: 20px; font-weight: 600; color: Tone.ink(f.tone); }
+            }
+            Rectangle { x: 0px; width: 5px; background: Tone.ink(f.tone); }
+        }
+    }
+    if root.tab == 0: Card {
+        clip: true;
+        vertical-stretch: 0;
+        VerticalLayout {
+            padding: 1px;
+            HorizontalLayout {
+                height: 60px;
+                for f[i] in root.profit: Rectangle {
+                    preferred-width: 0px;
+                    horizontal-stretch: 1;
+                    background: i == root.profit.length - 1 ? Tone.ink(f.tone) : transparent;
+                    VerticalLayout {
+                        padding: 8px; padding-left: 12px;
+                        spacing: 2px;
+                        Text { text: f.label; font-size: 12px; overflow: elide; color: i == root.profit.length - 1 ? Tone.on-ink : Palette.foreground; }
+                        Text { text: f.value; font-size: i == root.profit.length - 1 ? 20px : 16px; font-weight: 700; color: i == root.profit.length - 1 ? Tone.on-ink : Tone.ink(f.tone); }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Palette.border; }
+            HorizontalLayout {
+                padding: 6px; padding-left: 12px; padding-right: 12px;
+                spacing: 16px;
+                Text { text: "Εκτός κέρδους, αγορές παγίων: " + root.assets; font-size: 12px; opacity: 0.75; }
+                Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; horizontal-alignment: right; text: root.profit-note; font-size: 12px; font-weight: 600; color: Tone.ink(5); wrap: word-wrap; }
+            }
+        }
+    }
+    if root.tab == 0: Card {
+        vertical-stretch: 1;
+        clip: true;
+        VerticalLayout {
+            padding: 1px;
+            HorizontalLayout {
+                height: 32px;
+                padding-left: 10px;
+                padding-right: 10px + Col.scrollbar;
+                spacing: 8px;
+                Cell { width: 100px; text: root.quarterly ? "Τρίμηνο" : "Μήνας"; font-weight: 600; }
+                Cell { width: 60px; text: "Είδος"; font-weight: 600; }
+                for c in root.columns: Cell { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; right: true; text: c; font-weight: 600; }
+            }
+            Rectangle { height: 1px; background: Palette.border; }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    for r in root.rows: YearLine { line: r; opened => { root.opened(r.period, r.income); } }
+                }
+            }
+            for r in root.totals: YearLine { line: r; }
+        }
+    }
+    if root.tab == 0: Text { text: "Ποσά σε €. Τα πιστωτικά αφαιρούνται. Πάτησε μια γραμμή για τα παραστατικά της."; opacity: 0.7; }
+}
+
+component Print inherits Text {
+    in property <Mark> mark;
+    in property <float> zoom;
+    // Περιθώριο γύρω από τη θέση του πρωτοτύπου: μικρές διαφορές στο πλάτος των γραμμάτων δεν κόβουν λέξεις.
+    property <float> slack: mark.align == 1 ? 20 : 0;
+    x: (mark.x - slack) * zoom * 1px;
+    y: mark.y * zoom * 1px;
+    width: (mark.w + 2 * slack + (mark.align == 0 ? 40 : 0)) * zoom * 1px;
+    height: mark.h * zoom * 1px;
+    text: mark.text;
+    font-family: mark.mono ? "Courier New" : "Arial";
+    font-size: mark.size * zoom * 1px;
+    font-weight: mark.bold ? 700 : 400;
+    font-italic: mark.italic;
+    letter-spacing: mark.spacing * zoom * 1px;
+    color: mark.color;
+    vertical-alignment: center;
+    horizontal-alignment: mark.align == 1 ? TextHorizontalAlignment.center : mark.align == 2 ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+}
+
+// Το έντυπο 050: πάντα μαύρο σε λευκό, όπως στο χαρτί.
+component F2Form inherits Rectangle {
+    in property <float> zoom;
+    in property <Area> size;
+    in property <[Area]> fills;
+    in property <[Stroke]> lines;
+    in property <[Area]> signs;
+    in property <[Mark]> printed;
+    in property <[Mark]> values;
+    in property <Area> notes-area;
+    in property <[string]> notes;
+    width: size.w * zoom * 1px;
+    height: size.h * zoom * 1px;
+    background: white;
+    clip: true;
+    for a in root.fills: Rectangle { x: a.x * zoom * 1px; y: a.y * zoom * 1px; width: a.w * zoom * 1px; height: a.h * zoom * 1px; background: a.color; }
+    for v in root.values: Rectangle {
+        // Ποσό προς καταβολή: κόκκινο φόντο.
+        visible: v.pay;
+        x: v.x * zoom * 1px; y: v.y * zoom * 1px; width: (v.w + 5) * zoom * 1px; height: v.h * zoom * 1px;
+        background: #fdecea;
+    }
+    // Γραμμές του πίνακα σημειώσεων, κάτω από το κείμενο.
+    for y in [9, 47, 69, 91, 113, 135]: Rectangle { x: notes-area.x * zoom * 1px; y: (notes-area.y + y) * zoom * 1px; width: notes-area.w * zoom * 1px; height: 1phx; background: #888888; }
+    Rectangle {
+        x: (notes-area.x + 8) * zoom * 1px;
+        y: (notes-area.y + 24) * zoom * 1px;
+        width: (notes-area.w - 16) * zoom * 1px;
+        height: note-lines.preferred-height;
+        note-lines := VerticalLayout {
+            spacing: 4 * zoom * 1px;
+            for n in root.notes: Rectangle {
+                background: white;
+                VerticalLayout { Text { text: n; wrap: word-wrap; color: #111111; font-family: "Arial"; font-size: 10 * zoom * 1px; } }
+            }
+        }
+    }
+    for l in root.lines: Rectangle {
+        x: l.x * zoom * 1px;
+        y: l.y * zoom * 1px;
+        width: l.w == 0 ? l.thick * 1phx : l.w * zoom * 1px + 1phx;
+        height: l.h == 0 ? l.thick * 1phx : l.h * zoom * 1px + 1phx;
+        background: #222222;
+    }
+    Image { x: 2 * zoom * 1px; y: 2 * zoom * 1px; width: 150 * zoom * 1px; height: 92 * zoom * 1px; source: @image-url("f2-corner.svg"); }
+    for s in root.signs: Image {
+        width: 12 * zoom * 1px; height: 50 * zoom * 1px;
+        x: (s.x + s.w / 2) * zoom * 1px - self.width / 2;
+        y: (s.y + s.h / 2) * zoom * 1px - self.height / 2;
+        source: @image-url("f2-sum.svg");
+    }
+    for p in root.printed: Print { mark: p; zoom: root.zoom; }
+    // Το κανονικό Courier New βγαίνει πολύ αχνό στον software renderer· δεύτερο πέρασμα το σκουραίνει.
+    for v in root.values: Print { visible: v.mono && !v.bold; mark: v; zoom: root.zoom; }
+    for v in root.values: Print { mark: v; zoom: root.zoom; accessible-role: AccessibleRole.text; accessible-label: v.label + ": " + v.text; }
+    Rectangle { border-width: 2 * zoom * 1px; border-color: #222222; }
+}
+
+// Συμφωνία Φ2 ενός βιβλίου. Κενό κελί = μηδέν. Στήλες: 0 = αξία, στο χρώμα του βιβλίου.
+export struct AgreementColumn { code: string, name: string, tone: int }
+export struct AgreementRow { code: string, name: string, cells: [string], net: string }
+export struct Agreement { columns: [AgreementColumn], rows: [AgreementRow], totals: [string], net: string, total: string, difference: string, ok: bool, note: string }
+
+component AgreementTable inherits Card {
+    in property <string> title;
+    in property <string> noun;
+    in property <bool> income;
+    in property <Agreement> data;
+    callback opened(int, int);
+    property <int> tone: root.income ? 1 : 2;
+    property <length> cell-width: 116px;
+    property <length> name-width: 250px;
+    // Από αυτό και κάτω, η οθόνη κυλά οριζόντια.
+    out property <length> needed: root.name-width + (data.columns.length + 1) * root.cell-width + 2px;
+
+    pure function tone-of(column: AgreementColumn) -> int { column.tone == 0 ? root.tone : column.tone }
+
+    VerticalLayout {
+        padding: 1px;
+        alignment: start;
+        Rectangle {
+            height: 36px;
+            background: Tone.ink(root.tone);
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 8px;
+                spacing: 12px;
+                Text { horizontal-stretch: 1; text: root.title; color: Tone.on-ink; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                if data.rows.length > 0: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 24px;
+                        border-radius: 12px;
+                        background: Palette.background;
+                        HorizontalLayout {
+                            padding-left: 12px; padding-right: 12px;
+                            Text { text: data.ok ? "Συμφωνεί" : "Διαφορά " + data.difference; color: Tone.ink(data.ok ? 1 : 8); font-weight: 700; vertical-alignment: center; }
+                        }
+                    }
+                }
+            }
+        }
+        if data.rows.length == 0: VerticalLayout { padding: 14px; Text { text: "Κανένα παραστατικό " + root.noun + " στην περίοδο."; opacity: 0.7; } }
+        if data.rows.length > 0: HorizontalLayout {
+            height: 58px;
+            Rectangle {
+                horizontal-stretch: 1; min-width: root.name-width;
+                background: Palette.alternate-background;
+                Cell { x: 12px; width: parent.width - 12px; height: 100%; text: "Λογαριασμός Ε3"; font-weight: 600; }
+            }
+            for c in data.columns: Rectangle {
+                width: root.cell-width;
+                background: Tone.soft(root.tone-of(c));
+                Rectangle { y: parent.height - 3px; height: 3px; background: Tone.ink(root.tone-of(c)); }
+                VerticalLayout {
+                    padding: 5px; padding-right: 10px; padding-bottom: 8px;
+                    alignment: end;
+                    if c.code != "": Cell { right: true; text: c.code; color: Tone.ink(root.tone-of(c)); font-size: 16px; font-weight: 700; }
+                    Text { text: c.name; horizontal-alignment: right; font-size: 11px; wrap: word-wrap; }
+                }
+            }
+            Rectangle {
+                width: root.cell-width;
+                background: Tone.soft(root.tone);
+                Rectangle { y: parent.height - 3px; height: 3px; background: Tone.ink(root.tone); }
+                Cell { x: 0px; y: parent.height - 28px; width: parent.width - 10px; height: 20px; right: true; text: "Καθαρή αξία"; font-weight: 700; font-size: 12px; }
+            }
+        }
+        for r[i] in data.rows: Rectangle {
+            Rectangle { y: 0px; height: 1px; background: Palette.border; opacity: 0.5; }
+            HorizontalLayout {
+                VerticalLayout {
+                    horizontal-stretch: 1; min-width: root.name-width; preferred-width: root.name-width;
+                    padding: 6px; padding-left: 12px;
+                    if r.code != "": Text { text: r.code; font-weight: 700; color: Tone.ink(6); }
+                    Text { text: r.name; font-size: 12px; wrap: word-wrap; color: r.code == "" ? Tone.ink(5) : Palette.foreground; font-weight: r.code == "" ? 700 : 400; }
+                }
+                for v[j] in r.cells: AmountCell {
+                    width: root.cell-width;
+                    text: v;
+                    tone: root.tone-of(data.columns[j]);
+                    tinted: data.columns[j].tone == 5 || data.columns[j].tone == 8;
+                    what: root.noun + " " + r.code + " " + data.columns[j].code + " " + data.columns[j].name;
+                    clicked => { root.opened(i, j); }
+                }
+                AmountCell { width: root.cell-width; text: r.net; tone: root.tone; bold: true; what: root.noun + " " + r.code + " καθαρή αξία"; clicked => { root.opened(i, -1); } }
+            }
+        }
+        if data.rows.length > 0: Rectangle {
+            height: 36px;
+            background: Palette.alternate-background;
+            Rectangle { y: 0px; height: 2px; background: Tone.ink(root.tone); }
+            HorizontalLayout {
+                Rectangle { horizontal-stretch: 1; min-width: root.name-width; Cell { x: 12px; width: parent.width - 12px; height: 100%; text: "Σύνολο"; font-weight: 700; } }
+                for v[j] in data.totals: AmountCell { width: root.cell-width; text: v; bold: true; tone: root.tone-of(data.columns[j]); what: root.noun + " σύνολο " + data.columns[j].code + " " + data.columns[j].name; clicked => { root.opened(-1, j); } }
+                AmountCell { width: root.cell-width; text: data.net; bold: true; tone: root.tone; what: root.noun + " σύνολο καθαρή αξία"; clicked => { root.opened(-1, -1); } }
+            }
+        }
+        if data.rows.length > 0: HorizontalLayout {
+            padding: 10px; padding-left: 12px;
+            spacing: 12px;
+            Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: data.note; wrap: word-wrap; font-size: 12px; opacity: 0.75; }
+            Text { text: "Καθαρή αξία βιβλίου: " + data.total; font-weight: 600; color: Tone.ink(data.ok ? 1 : 8); }
+        }
+    }
+}
+
+export component VatPage inherits VerticalLayout {
+    in property <[string]> years;
+    in-out property <int> year;
+    in property <[string]> periods;
+    in-out property <int> period;
+    in-out property <string> credit;
+    in-out property <string> debit;
+    in property <string> auto-credit;
+    in property <string> auto-debit;
+    in property <Area> size;
+    in property <[Area]> fills;
+    in property <[Stroke]> lines;
+    in property <[Area]> signs;
+    in property <[Mark]> printed;
+    in property <[Mark]> values;
+    in property <Area> notes-area;
+    in property <[string]> notes;
+    // 0 = το έντυπο, 1 = Συμφωνία Φ2
+    in-out property <int> tab;
+    in property <string> range;
+    in property <Agreement> income;
+    in property <Agreement> expense;
+    callback changed();
+    callback moved();
+    callback save();
+    callback opened(bool, int, int);
+
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 6px;
+        ComboBox { width: 100px; accessible-label: "Έτος"; model: root.years; current-index <=> root.year; selected => { root.moved(); } }
+        ComboBox { width: 130px; accessible-label: "Περίοδος"; model: root.periods; current-index <=> root.period; selected => { root.moved(); } }
+        Rectangle { width: 6px; }
+        Button { text: "Έντυπο Φ2"; primary: root.tab == 0; clicked => { root.tab = 0; } }
+        Button { text: "Συμφωνία Φ2"; primary: root.tab == 1; clicked => { root.tab = 1; } }
+        Rectangle { horizontal-stretch: 1; }
+        if root.tab == 1: Text { text: root.range; vertical-alignment: center; horizontal-stretch: 0; }
+        if root.tab == 0: Text { text: "401 πιστωτικό προηγ."; min-width: 28px; overflow: elide; vertical-alignment: center; horizontal-stretch: 0; }
+        if root.tab == 0: LineEdit { width: 120px; accessible-label: "Κωδικός 401, πιστωτικό προηγούμενης περιόδου, κενό για αυτόματα"; placeholder-text: "αυτ. " + root.auto-credit; text <=> root.credit; edited => { root.changed(); } }
+        if root.tab == 0: Text { text: "483 χρεωστικό ≤30 €"; min-width: 28px; overflow: elide; vertical-alignment: center; horizontal-stretch: 0; }
+        if root.tab == 0: LineEdit { width: 110px; accessible-label: "Κωδικός 483, χρεωστικό έως 30 ευρώ, κενό για αυτόματα"; placeholder-text: "αυτ. " + root.auto-debit; text <=> root.debit; edited => { root.changed(); } }
+        PdfButton { clicked => { root.save(); } }
+    }
+    if root.tab == 1: scroll := ScrollView {
+        vertical-stretch: 1;
+        content-width: max(self.visible-width, max(incomes.needed, expenses.needed) + Col.scrollbar);
+        content-height: max(self.visible-height, sheet.preferred-height);
+        sheet := VerticalLayout {
+            width: parent.content-width;
+            padding-right: Col.scrollbar;
+            spacing: 14px;
+            alignment: start;
+            Text { text: "Από ποιους λογαριασμούς Ε3 γεμίζει κάθε κωδικός του Φ2 και τι μένει εκτός. Πάτησε ένα ποσό για τα παραστατικά του."; opacity: 0.75; }
+            incomes := AgreementTable {
+                // Ο στενός πίνακας δεν απλώνεται στο πλάτος του φαρδιού.
+                width: max(scroll.visible-width - Col.scrollbar, self.needed);
+                title: "Έσοδα → εκροές";
+                noun: "εσόδων";
+                income: true;
+                data: root.income;
+                opened(row, col) => { root.opened(true, row, col); }
+            }
+            expenses := AgreementTable {
+                width: max(scroll.visible-width - Col.scrollbar, self.needed);
+                title: "Έξοδα → εισροές";
+                noun: "εξόδων";
+                income: false;
+                data: root.expense;
+                opened(row, col) => { root.opened(false, row, col); }
+            }
+        }
+    }
+    if root.tab == 0: view := ScrollView {
+        vertical-stretch: 1;
+        // Γεμίζει το πλάτος του παραθύρου, ως 1,4 φορές το πρωτότυπο.
+        property <float> zoom: clamp((self.visible-width - Col.scrollbar) / (root.size.w * 1px), 0.6, 1.4);
+        content-width: self.visible-width;
+        content-height: form.height;
+        form := F2Form {
+            x: max(0px, (view.visible-width - Col.scrollbar - self.width) / 2);
+            y: 0px;
+            zoom: view.zoom;
+            size: root.size;
+            fills: root.fills;
+            lines: root.lines;
+            signs: root.signs;
+            printed: root.printed;
+            values: root.values;
+            notes-area: root.notes-area;
+            notes: root.notes;
+        }
+    }
+}

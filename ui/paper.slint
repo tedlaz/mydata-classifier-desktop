@@ -1,0 +1,365 @@
+import { Palette, ScrollView } from "std-widgets.slint";
+import { Col, Field, Tone, Value, VatLink } from "common.slint";
+
+export struct Party { name: string, vat: string, address: string, own: bool }
+export struct Tag { head: string, text: string, amount: string, scope: string, tone: int }
+export struct Rate { rate: string, net: string, vat: string }
+export struct PaperLine {
+    number: string, code: string, description: string, quantity: string, unit: string, price: string,
+    net: string, rate: string, vat: string, gross: string, tags: [Tag],
+}
+export struct Paper {
+    title: string, code: string, number: string, date: string, credit: bool,
+    issuer: Party, receiver: Party, notices: [Tag], info: [Field], moves: [Field],
+    lines: [PaperLine], rates: [Rate], payments: [Tag], taxes: [Tag], cls: [Tag], totals: [Tag],
+    gross: string, currency: string, mark: string, uid: string, auth: string, qr: image, has-qr: bool,
+    // Σύνδεσμοι http(s): το παραστατικό στον πάροχο, η σελίδα του στην ΑΑΔΕ.
+    url: string, aade-url: string,
+    // Ο ενεργός χαρακτηρισμός.
+    cls-mark: string, cls-origin: string,
+}
+
+// Το χαρτί είναι πάντα λευκό, όποιο κι αν είναι το θέμα των Windows.
+global Sheet {
+    out property <color> ink: #1b2130;
+    out property <color> muted: #5b6475;
+    out property <color> rule: #cfd5df;
+    out property <length> quantity: 78px;
+    out property <length> price: 82px;
+    out property <length> money: 92px;
+    out property <length> rate: 52px;
+    public pure function tint(tone: int) -> color { Tone.print(tone).with-alpha(0.10) }
+}
+
+component Ink inherits Text { color: Sheet.ink; vertical-alignment: center; }
+component Fill inherits Ink { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; wrap: word-wrap; }
+component Num inherits Ink { horizontal-alignment: right; vertical-alignment: top; }
+// Επιλέξιμο, για αντιγραφή.
+component Pick inherits Value { color: Sheet.ink; selection-background-color: #b9d4f5; selection-foreground-color: #1b2130; }
+
+// Ανοίγει στον browser.
+component Link inherits Rectangle {
+    in property <string> label;
+    in property <string> url;
+    property <bool> failed;
+    function open() { root.failed = !Platform.open-url(root.url); }
+    height: 20px;
+    accessible-role: button;
+    accessible-label: root.label + ": " + root.url;
+    accessible-action-default => { root.open(); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.open(); return accept; }
+            reject
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Text { width: 104px; text: root.label; color: Sheet.muted; font-size: 12px; vertical-alignment: center; }
+        Rectangle {
+            horizontal-stretch: 1;
+            address := Text { x: 0px; width: min(self.preferred-width, parent.width); height: 100%; text: root.failed ? "Δεν άνοιξε ο browser: " + root.url : root.url; color: Tone.print(root.failed ? 8 : 3); font-size: 12px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+            Rectangle { x: 0px; y: parent.height - 2px; width: address.width; height: touch.has-hover || keys.has-focus ? 2px : 1px; background: address.color; }
+        }
+    }
+}
+
+// Ενότητα με χρωματιστή κεφαλίδα και πλαίσιο στο ίδιο χρώμα.
+component Section inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <int> tone;
+    border-width: 1px;
+    border-color: Tone.print(root.tone);
+    vertical-stretch: 0;
+    VerticalLayout {
+        alignment: start;
+        Rectangle {
+            height: 26px;
+            background: Tone.print(root.tone);
+            HorizontalLayout {
+                padding-left: 10px; padding-right: 10px;
+                spacing: 8px;
+                Text { text: root.title; color: white; font-size: 12px; font-weight: 700; letter-spacing: 0.6px; vertical-alignment: center; }
+                Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: root.note; color: white; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+            }
+        }
+        @children
+    }
+}
+
+// Χρωματιστή λωρίδα: κωδικός, περιγραφή, ποσό.
+component TagRow inherits Rectangle {
+    in property <Tag> tag;
+    in property <length> head-width: 104px;
+    background: Sheet.tint(tag.tone);
+    Rectangle { x: 0px; width: 4px; background: Tone.print(tag.tone); }
+    HorizontalLayout {
+        padding: 5px; padding-left: 12px; padding-right: 10px;
+        spacing: 10px;
+        Text { width: root.head-width; text: tag.head; color: Tone.print(tag.tone); font-weight: 700; font-size: 12px; wrap: word-wrap; }
+        Fill { text: tag.text; font-size: 12px; vertical-alignment: top; }
+        if tag.scope != "": Text { text: tag.scope; color: Sheet.muted; font-size: 11px; }
+        if tag.amount != "": Text { min-width: 76px; text: tag.amount; color: Tone.print(tag.tone); font-weight: 700; font-size: 12px; horizontal-alignment: right; }
+    }
+}
+
+component Facts inherits VerticalLayout {
+    in property <[Field]> fields;
+    padding: 10px;
+    spacing: 4px;
+    alignment: start;
+    for f in root.fields: HorizontalLayout {
+        spacing: 8px;
+        Text { width: 104px; text: f.label; color: Sheet.muted; font-size: 12px; wrap: word-wrap; }
+        Pick { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: f.value; font-size: 12px; single-line: false; wrap: word-wrap; accessible-label: f.label; }
+    }
+}
+
+component PartyBox inherits Section {
+    in property <Party> party;
+    callback open-party(string);
+    note: party.own ? "η εταιρεία" : "";
+    VerticalLayout {
+        padding: 10px;
+        spacing: 3px;
+        alignment: start;
+        Text { text: party.name != "" ? party.name : party.vat != "" ? "(χωρίς επωνυμία)" : "Δεν αναφέρεται (λιανική)"; color: party.name != "" ? Tone.print(root.tone) : Sheet.muted; font-size: 17px; font-weight: 700; wrap: word-wrap; }
+        if party.vat != "": HorizontalLayout {
+            spacing: 6px;
+            Text { text: "ΑΦΜ"; color: Sheet.muted; font-size: 13px; }
+            if party.own: Pick { horizontal-stretch: 1; text: party.vat; font-size: 13px; font-weight: 700; accessible-label: "ΑΦΜ"; }
+            if !party.own: VatLink { vat: party.vat; tint: Tone.print(3); clicked => { root.open-party(party.vat); } }
+            if !party.own: Rectangle { horizontal-stretch: 1; }
+        }
+        if party.address != "": Text { text: party.address; color: Sheet.ink; font-size: 12px; wrap: word-wrap; }
+    }
+}
+
+component LineHead inherits Text { color: white; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+
+component LinesTable inherits Rectangle {
+    in property <[PaperLine]> lines;
+    border-width: 1px;
+    border-color: Tone.print(0);
+    VerticalLayout {
+        alignment: start;
+        Rectangle {
+            height: 30px;
+            background: Tone.print(0);
+            HorizontalLayout {
+                padding-left: 10px; padding-right: 10px;
+                spacing: 8px;
+                LineHead { width: 26px; text: "#"; }
+                LineHead { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "Περιγραφή"; }
+                LineHead { width: Sheet.quantity; horizontal-alignment: right; text: "Ποσότητα"; }
+                LineHead { width: Sheet.price; horizontal-alignment: right; text: "Τιμή μον."; }
+                LineHead { width: Sheet.money; horizontal-alignment: right; text: "Καθαρή αξία"; }
+                LineHead { width: Sheet.rate; horizontal-alignment: right; text: "ΦΠΑ %"; }
+                LineHead { width: Sheet.price; horizontal-alignment: right; text: "ΦΠΑ"; }
+                LineHead { width: Sheet.money; horizontal-alignment: right; text: "Σύνολο"; }
+            }
+        }
+        for l[i] in root.lines: VerticalLayout {
+            if i > 0: Rectangle { height: 1px; background: Sheet.rule; }
+            HorizontalLayout {
+                padding: 8px; padding-left: 10px; padding-right: 10px;
+                spacing: 8px;
+                Text { width: 26px; text: l.number; color: Sheet.muted; font-weight: 700; }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: start;
+                    if l.description != "" || l.code == "": Fill { text: l.description != "" ? l.description : "Χωρίς περιγραφή στο myDATA"; color: l.description != "" ? Sheet.ink : Sheet.muted; font-weight: l.description != "" ? 600 : 400; }
+                    if l.code != "": Fill { text: "Κωδ. " + l.code; color: Sheet.muted; font-size: 11px; }
+                }
+                VerticalLayout {
+                    width: Sheet.quantity;
+                    alignment: start;
+                    Num { text: l.quantity; }
+                    if l.unit != "": Num { text: l.unit; color: Sheet.muted; font-size: 11px; wrap: word-wrap; }
+                }
+                Num { width: Sheet.price; text: l.price; }
+                Num { width: Sheet.money; text: l.net; font-weight: 600; }
+                Num { width: Sheet.rate; text: l.rate; color: Tone.print(3); font-weight: 600; }
+                Num { width: Sheet.price; text: l.vat; color: Tone.print(3); }
+                Num { width: Sheet.money; text: l.gross; font-weight: 700; }
+            }
+            if l.tags.length > 0: VerticalLayout {
+                padding-left: 44px; padding-right: 10px; padding-bottom: 10px;
+                spacing: 3px;
+                for t in l.tags: TagRow { tag: t; }
+            }
+        }
+    }
+}
+
+component Totals inherits Rectangle {
+    in property <Paper> paper;
+    in property <int> tone;
+    border-width: 2px;
+    border-color: Tone.print(root.tone);
+    VerticalLayout {
+        alignment: start;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 6px;
+            for t in paper.totals: HorizontalLayout {
+                spacing: 8px;
+                Text { horizontal-stretch: 1; text: t.head; color: Tone.print(t.tone); font-size: 14px; }
+                Text { text: t.amount; color: Tone.print(t.tone); font-size: 14px; font-weight: 600; horizontal-alignment: right; }
+            }
+        }
+        Rectangle {
+            height: 58px;
+            background: Tone.print(root.tone);
+            accessible-role: AccessibleRole.text;
+            accessible-label: "Σύνολο: " + paper.gross + " " + paper.currency;
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 12px;
+                Text { horizontal-stretch: 1; text: "ΣΥΝΟΛΟ"; color: white; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                Text { text: paper.gross + " " + paper.currency; color: white; font-size: 25px; font-weight: 700; vertical-alignment: center; }
+            }
+        }
+    }
+}
+
+export component PaperView inherits Rectangle {
+    in property <Paper> paper;
+    in property <bool> income;
+    in property <string> state;
+    in property <int> state-tone;
+    callback open-party(string);
+    // Χρώμα του παραστατικού: πράσινο έσοδο, πορτοκαλί έξοδο, κόκκινο πιστωτικό.
+    property <int> tone: paper.credit ? 8 : root.income ? 1 : 2;
+
+    background: Palette.color-scheme == ColorScheme.dark ? #15171c : #d9dde4;
+    border-radius: 4px;
+    clip: true;
+    view := ScrollView {
+        width: 100%; height: 100%;
+        content-width: max(self.visible-width, sheet.width + 32px);
+        content-height: max(self.visible-height, sheet.height + 32px);
+        sheet := Rectangle {
+            x: max(16px, (view.visible-width - self.width) / 2);
+            y: 16px;
+            width: clamp(view.visible-width - 32px - Col.scrollbar, 760px, 1000px);
+            height: body.preferred-height;
+            background: white;
+            border-width: 1px;
+            border-color: #aab1bd;
+            body := VerticalLayout {
+                alignment: start;
+                Rectangle { height: 8px; background: Tone.print(root.tone); }
+                VerticalLayout {
+                    padding: 26px;
+                    spacing: 14px;
+                    // Κεφαλίδα: εκδότης αριστερά, ταυτότητα παραστατικού δεξιά.
+                    HorizontalLayout {
+                        spacing: 14px;
+                        PartyBox { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; title: "ΕΚΔΟΤΗΣ"; party: paper.issuer; tone: paper.issuer.own ? 0 : root.tone; open-party(vat) => { root.open-party(vat); } }
+                        Rectangle {
+                            horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+                            background: Tone.print(root.tone);
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 4px;
+                                alignment: start;
+                                Text { text: (root.income ? "ΕΣΟΔΟ" : "ΕΞΟΔΟ") + (paper.credit ? " · ΠΙΣΤΩΤΙΚΟ" : "") + " · τύπος " + paper.code; color: white; font-size: 12px; font-weight: 600; letter-spacing: 0.6px; }
+                                Text { text: paper.title; color: white; font-size: 22px; font-weight: 700; wrap: word-wrap; }
+                                HorizontalLayout {
+                                    spacing: 16px;
+                                    Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: paper.number != "" ? "Αρ. " + paper.number : ""; color: white; font-size: 16px; font-weight: 600; wrap: word-wrap; }
+                                    Text { text: paper.date; color: white; font-size: 16px; font-weight: 600; }
+                                }
+                            }
+                        }
+                    }
+                    if paper.notices.length > 0: VerticalLayout { spacing: 3px; for t in paper.notices: TagRow { tag: t; head-width: t.head == "" ? 0px : 104px; } }
+                    HorizontalLayout {
+                        spacing: 14px;
+                        PartyBox { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; title: "ΛΗΠΤΗΣ"; party: paper.receiver; tone: paper.receiver.own || paper.receiver.vat == "" ? 0 : root.tone; open-party(vat) => { root.open-party(vat); } }
+                        if paper.moves.length > 0: Section { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; title: "ΔΙΑΚΙΝΗΣΗ"; tone: 10; Facts { fields: paper.moves; } }
+                        if paper.moves.length == 0 && paper.info.length > 0: Section { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; title: "ΣΤΟΙΧΕΙΑ"; tone: 4; Facts { fields: paper.info; } }
+                    }
+                    if paper.moves.length > 0 && paper.info.length > 0: Section { title: "ΣΤΟΙΧΕΙΑ"; tone: 4; Facts { fields: paper.info; } }
+                    LinesTable { lines: paper.lines; }
+                    // Αναλύσεις αριστερά, σύνολα δεξιά.
+                    HorizontalLayout {
+                        spacing: 14px;
+                        VerticalLayout {
+                            horizontal-stretch: 3; min-width: 0px; preferred-width: 0px;
+                            spacing: 14px;
+                            alignment: start;
+                            Section {
+                                title: "ΑΝΑΛΥΣΗ ΦΠΑ";
+                                tone: 3;
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        Ink { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "Συντελεστής"; color: Sheet.muted; font-size: 12px; }
+                                        Num { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "Καθαρή αξία"; color: Sheet.muted; font-size: 12px; }
+                                        Num { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "ΦΠΑ"; color: Sheet.muted; font-size: 12px; }
+                                    }
+                                    for r in paper.rates: HorizontalLayout {
+                                        Ink { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: r.rate; color: Tone.print(3); font-weight: 700; }
+                                        Num { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: r.net; }
+                                        Num { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: r.vat; color: Tone.print(3); font-weight: 600; }
+                                    }
+                                }
+                            }
+                            if paper.taxes.length > 0: Section { title: "ΦΟΡΟΙ, ΤΕΛΗ ΚΑΙ ΚΡΑΤΗΣΕΙΣ"; tone: 5; VerticalLayout { padding: 1px; spacing: 1px; for t in paper.taxes: TagRow { tag: t; } } }
+                            if paper.payments.length > 0: Section { title: "ΠΛΗΡΩΜΗ"; tone: 9; VerticalLayout { padding: 1px; spacing: 1px; for t in paper.payments: TagRow { tag: t; head-width: 190px; } } }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 2; min-width: 0px; preferred-width: 0px;
+                            alignment: start;
+                            Totals { paper: root.paper; tone: root.tone; }
+                        }
+                    }
+                    Section {
+                        title: "ΧΑΡΑΚΤΗΡΙΣΜΟΙ ΣΥΝΟΛΙΚΑ";
+                        note: root.state;
+                        tone: paper.cls.length > 0 ? 6 : 5;
+                        VerticalLayout {
+                            padding: 1px;
+                            spacing: 1px;
+                            if paper.cls-mark != "" || paper.cls-origin != "": Rectangle {
+                                background: Sheet.tint(0);
+                                HorizontalLayout {
+                                    padding: 7px; padding-left: 12px; padding-right: 10px;
+                                    spacing: 10px;
+                                    if paper.cls-mark != "": Text { text: "ΜΑΡΚ χαρακτηρισμού"; color: Sheet.muted; font-size: 12px; vertical-alignment: center; }
+                                    if paper.cls-mark != "": Pick { width: 150px; text: paper.cls-mark; font-size: 13px; font-weight: 700; vertical-alignment: center; accessible-label: "ΜΑΡΚ χαρακτηρισμού"; }
+                                    Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: paper.cls-origin; color: Sheet.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                }
+                            }
+                            for t in paper.cls: TagRow { tag: t; }
+                            if paper.cls.length == 0: TagRow { tag: { head: "", text: "Δεν υπάρχει χαρακτηρισμός για αυτό το παραστατικό.", tone: 5 }; head-width: 0px; }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Sheet.rule; }
+                    HorizontalLayout {
+                        spacing: 16px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            spacing: 3px;
+                            for f in [{ label: "ΜΑΡΚ", value: paper.mark }, { label: "UID", value: paper.uid }, { label: "Αυθεντικοποίηση", value: paper.auth }]: HorizontalLayout {
+                                visible: f.value != "";
+                                spacing: 8px;
+                                Text { width: 104px; text: f.label; color: Sheet.muted; font-size: 12px; }
+                                Pick { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: f.value; font-size: 12px; font-weight: f.label == "ΜΑΡΚ" ? 700 : 400; accessible-label: f.label; }
+                            }
+                            if paper.url != "": Link { label: "Παραστατικό"; url: paper.url; }
+                            if paper.aade-url != "": Link { label: "Στην ΑΑΔΕ"; url: paper.aade-url; }
+                        }
+                        if paper.has-qr: Image { width: 116px; height: 116px; source: paper.qr; image-rendering: pixelated; accessible-role: AccessibleRole.image; accessible-label: "QR code του παραστατικού"; }
+                    }
+                }
+            }
+        }
+    }
+}

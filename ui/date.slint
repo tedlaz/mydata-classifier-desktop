@@ -1,0 +1,157 @@
+import { LineEdit, Palette } from "std-widgets.slint";
+import { Tone } from "common.slint";
+
+export struct Day { label: string, date: string, inside: bool, valid: bool }
+
+// Οι υπολογισμοί ημερομηνιών γίνονται στη Rust (wire_calendar). Κείμενο που δεν είναι ημερομηνία μετρά ως σήμερα.
+export global Calendar {
+    pure callback days(string) -> [Day];
+    pure callback title(string) -> string;
+    pure callback move(string, int, int) -> string; // + μήνες, + ημέρες
+}
+
+component Step inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    callback clicked();
+    width: 30px;
+    height: 28px;
+    border-radius: 4px;
+    background: touch.has-hover ? Palette.control-background : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Text { text: root.text; font-size: 16px; }
+}
+
+// Πεδίο ηη/μμ/εεεε με ημερολόγιο. Στο ημερολόγιο: βέλη, PageUp/PageDown για μήνα, Enter, Esc.
+export component DateField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback edited();
+    callback accepted();
+    // Η ημέρα που είναι σημειωμένη στο ημερολόγιο· ο μήνας της είναι αυτός που φαίνεται.
+    property <string> cursor;
+
+    function open() {
+        root.cursor = Calendar.move(root.text, 0, 0);
+        popup.show();
+    }
+    function pick(date: string) {
+        popup.close();
+        root.text = date;
+        root.edited();
+    }
+
+    width: 144px;
+    height: 32px;
+    LineEdit {
+        width: 100%;
+        height: 100%;
+        enabled: root.enabled;
+        accessible-label: root.label + ", ηη/μμ/εεεε";
+        placeholder-text: "ηη/μμ/εεεε";
+        text <=> root.text;
+        edited => { root.edited(); }
+        accepted => { root.accepted(); }
+    }
+    Rectangle {
+        x: root.width - self.width - 4px;
+        width: 28px;
+        height: 26px;
+        border-radius: 4px;
+        border-width: keys.has-focus ? 2px : 0px;
+        border-color: Palette.foreground;
+        background: touch.has-hover && root.enabled ? Palette.alternate-background : transparent;
+        opacity: root.enabled ? 1 : 0.4;
+        accessible-role: button;
+        accessible-label: "Ημερολόγιο, " + root.label;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { if (root.enabled) { root.open(); } }
+        touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.open(); } }
+        keys := FocusScope {
+            enabled: root.enabled;
+            focus-on-click: false;
+            key-pressed(event) => {
+                if (event.text == Key.Return || event.text == " ") { root.open(); return accept; }
+                reject
+            }
+        }
+        Image { width: 16px; height: 16px; source: @image-url("calendar.svg"); colorize: Palette.foreground; }
+    }
+
+    popup := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + 4px;
+        width: 266px;
+        height: 296px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Palette.background;
+            border-width: 1px;
+            border-color: Palette.border;
+            border-radius: 6px;
+            scope := FocusScope {
+                init => { self.focus(); }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) { popup.close(); return accept; }
+                    if (event.text == Key.Return) { root.pick(root.cursor); return accept; }
+                    if (event.text == Key.LeftArrow) { root.cursor = Calendar.move(root.cursor, 0, -1); return accept; }
+                    if (event.text == Key.RightArrow) { root.cursor = Calendar.move(root.cursor, 0, 1); return accept; }
+                    if (event.text == Key.UpArrow) { root.cursor = Calendar.move(root.cursor, 0, -7); return accept; }
+                    if (event.text == Key.DownArrow) { root.cursor = Calendar.move(root.cursor, 0, 7); return accept; }
+                    if (event.text == Key.PageUp) { root.cursor = Calendar.move(root.cursor, -1, 0); return accept; }
+                    if (event.text == Key.PageDown) { root.cursor = Calendar.move(root.cursor, 1, 0); return accept; }
+                    reject
+                }
+                VerticalLayout {
+                    padding: 7px;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        Step { text: "«"; label: "Προηγούμενο έτος"; clicked => { root.cursor = Calendar.move(root.cursor, -12, 0); } }
+                        Step { text: "‹"; label: "Προηγούμενος μήνας"; clicked => { root.cursor = Calendar.move(root.cursor, -1, 0); } }
+                        Text { horizontal-stretch: 1; horizontal-alignment: center; vertical-alignment: center; font-weight: 600; text: Calendar.title(root.cursor); }
+                        Step { text: "›"; label: "Επόμενος μήνας"; clicked => { root.cursor = Calendar.move(root.cursor, 1, 0); } }
+                        Step { text: "»"; label: "Επόμενο έτος"; clicked => { root.cursor = Calendar.move(root.cursor, 12, 0); } }
+                    }
+                    HorizontalLayout {
+                        height: 24px;
+                        for name in ["Δε", "Τρ", "Τε", "Πε", "Πα", "Σα", "Κυ"]: Text { width: 36px; text: name; font-size: 12px; opacity: 0.7; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                    Rectangle {
+                        height: 6 * 32px;
+                        for day[i] in Calendar.days(root.cursor): Rectangle {
+                            property <bool> chosen: day.date == root.text;
+                            x: mod(i, 7) * 36px + 1px;
+                            y: floor(i / 7) * 32px + 1px;
+                            width: 34px;
+                            height: 30px;
+                            border-radius: 4px;
+                            background: chosen ? Palette.accent-background : pick-area.has-hover ? Palette.control-background : transparent;
+                            border-width: day.date == root.cursor && !chosen ? 1px : 0px;
+                            border-color: Palette.foreground;
+                            accessible-role: button;
+                            accessible-label: day.date;
+                            accessible-enabled: day.valid;
+                            accessible-action-default => { if (day.valid) { root.pick(day.date); } }
+                            pick-area := TouchArea { enabled: day.valid; mouse-cursor: pointer; clicked => { root.pick(day.date); } }
+                            Text {
+                                text: day.label;
+                                opacity: day.inside ? 1 : 0.4;
+                                font-weight: day.date == Calendar.move("", 0, 0) ? 800 : 400;
+                                color: chosen ? Palette.accent-foreground : day.date == Calendar.move("", 0, 0) ? Tone.ink(3) : Palette.foreground;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 28px;
+                        Step { width: 100%; text: ""; label: "Σήμερα"; clicked => { root.pick(Calendar.move("", 0, 0)); }
+                            Text { text: "Σήμερα, " + Calendar.move("", 0, 0); color: Tone.ink(3); } }
+                    }
+                }
+            }
+        }
+    }
+}

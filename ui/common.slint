@@ -1,0 +1,314 @@
+import { Button, ListView, Palette, ScrollView } from "std-widgets.slint";
+
+export struct Row {
+    date: string, type: string, number: string, party: string, vat-no: string,
+    net: string, vat: string, gross: string,
+    status: string, tone: int, credit: bool, part: string, part-vat: string,
+}
+export struct Totals { label: string, net: string, vat: string, gross: string, part: string, part-vat: string }
+export struct Field { label: string, value: string }
+
+// Χρωματικός κώδικας, ίδιος σε όλη την εφαρμογή. Το χρώμα συνοδεύει πάντα κείμενο, δεν το αντικαθιστά.
+// 1 έσοδα / ολοκληρωμένο, 2 έξοδα, 3 ΦΠΑ, 4 συνοπτικό βιβλίο, 5 αχαρακτήριστο, 6 χαρακτηρισμένο, 7 απεσταλμένο,
+// 8 πιστωτικά / αρνητικά, 0 ουδέτερο
+export global Tone {
+    property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> on-ink: dark ? #101010 : #ffffff;
+    // Στο χαρτί: πάντα σκούρο σε λευκό. 9 πληρωμές, 10 διακίνηση.
+    public pure function print(tone: int) -> color {
+        tone == 1 ? #0b7a52 : tone == 2 ? #b8461a : tone == 3 ? #2563a8 : tone == 4 ? #6a3fd1 : tone == 5 ? #8f5a00
+            : tone == 6 ? #3540c4 : tone == 7 ? #8a2fb0 : tone == 8 ? #b3261e : tone == 9 ? #0f6f78 : tone == 10 ? #a02468 : #3c4658
+    }
+    public pure function ink(tone: int) -> color {
+        !dark ? (tone == 0 ? #5a5a5a : root.print(tone))
+            : tone == 1 ? #4fd1a0 : tone == 2 ? #ff9a6b : tone == 3 ? #8ab8f0 : tone == 4 ? #bba2ff : tone == 5 ? #f2c265
+            : tone == 6 ? #8a93ff : tone == 7 ? #d69aef : tone == 8 ? #ff99a4 : #c0c0c0
+    }
+    public pure function soft(tone: int) -> color { root.ink(tone).with-alpha(dark ? 0.18 : 0.11) }
+}
+
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <int> tone;
+    height: 20px;
+    border-radius: 10px;
+    background: Tone.soft(root.tone);
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        Text { text: root.text; color: Tone.ink(root.tone); font-size: 11px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+    }
+}
+
+export component Cell inherits Text {
+    in property <bool> right;
+    horizontal-alignment: right ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// Επιλέξιμο κείμενο (Ctrl+C).
+export component Value inherits TextInput {
+    read-only: true;
+    color: Palette.foreground;
+    selection-background-color: Palette.selection-background;
+    selection-foreground-color: Palette.selection-foreground;
+}
+
+// ΑΦΜ που ανοίγει την καρτέλα του συναλλασσομένου.
+export component VatLink inherits Rectangle {
+    in property <string> vat;
+    in property <color> tint: Tone.ink(3);
+    in property <length> font-size;
+    in property <int> font-weight: 700;
+    // Όχι στις γραμμές πίνακα: θα γέμιζαν στάσεις του Tab.
+    in property <bool> focusable: true;
+    callback clicked();
+    min-width: label.preferred-width;
+    min-height: label.preferred-height + 2px;
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: "Καρτέλα συναλλασσομένου " + root.vat;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea { enabled: root.vat != ""; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    keys := FocusScope {
+        enabled: root.focusable;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    label := Text { x: 0px; height: 100%; text: root.vat; color: root.tint; font-size: root.font-size; font-weight: root.font-weight; vertical-alignment: center; }
+    Rectangle { x: 0px; y: (parent.height + label.preferred-height) / 2 - 1px; width: label.preferred-width; height: keys.has-focus ? 2px : 1px; background: root.tint; visible: touch.has-hover || keys.has-focus || root.focusable; }
+}
+
+export component Card inherits Rectangle {
+    border-width: 1px;
+    border-color: Palette.border;
+    border-radius: 4px;
+}
+
+// Ίδια πλάτη σε κεφαλίδα, γραμμές και σύνολα· αλλάζουν με σύρσιμο στην κεφαλίδα.
+export global Col {
+    // Σε στενό παράθυρο στενεύουν όλες, ως τα 40px. Με τον αριθμό της στήλης (Head.index). 1 τύπος: 0 = αυτόματο· 3 επωνυμία: πάντα ό,τι περισσεύει.
+    in-out property <[length]> w: [82px, 0px, 120px, 0px, 90px, 100px, 100px, 100px, 118px, 100px, 100px];
+    // Ύψος της προεπισκόπησης κάτω από το βιβλίο.
+    in-out property <length> preview: 250px;
+    out property <length> scrollbar: 16px;
+    // Τέλος συρσίματος: αποθήκευση.
+    callback columns-set([length]);
+    callback preview-set(length);
+}
+
+// Ξεχωρίζει από τα υπόλοιπα κουμπιά.
+export component PdfButton inherits Rectangle {
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 76px;
+    height: 32px;
+    border-radius: 4px;
+    opacity: root.enabled ? 1 : 0.4;
+    background: touch.pressed ? #a61b1b : touch.has-hover ? #e53935 : #d32f2f;
+    accessible-role: button;
+    accessible-label: "Αποθήκευση σε PDF";
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    Text { text: "PDF…"; color: white; font-weight: 700; }
+    if keys.has-focus: Rectangle { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; border-width: 2px; border-color: white; border-radius: 3px; }
+}
+
+component Head inherits Rectangle {
+    in property <string> title;
+    in property <int> index;
+    in property <int> sort-column;
+    in property <bool> descending;
+    in property <bool> right;
+    callback sort(int);
+    callback resize(int, length, length);
+    background: touch.has-hover ? Palette.control-background : transparent;
+    accessible-role: button;
+    accessible-label: "Ταξινόμηση κατά " + title;
+    accessible-action-default => { root.sort(root.index); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.sort(root.index); } }
+    Cell {
+        width: 100%; height: 100%;
+        right: root.right;
+        font-weight: 600;
+        text: root.title + (root.sort-column == root.index ? (root.descending ? " ↓" : " ↑") : "");
+    }
+    // Λαβή στο κενό ανάμεσα στις στήλες. Η επωνυμία απορροφά τη διαφορά, γι' αυτό οι στήλες πριν από αυτήν
+    // πιάνονται από δεξιά και οι επόμενες από αριστερά: έτσι η λαβή ακολουθεί το ποντίκι.
+    if root.index != 3: Rectangle {
+        x: root.index < 3 ? parent.width : -10px;
+        width: 10px;
+        Rectangle {
+            width: grip.has-hover || grip.pressed ? 3px : 1px;
+            height: grip.has-hover || grip.pressed ? 100% : 50%;
+            background: grip.has-hover || grip.pressed ? Tone.ink(6) : Palette.border;
+        }
+        grip := TouchArea {
+            mouse-cursor: col-resize;
+            pointer-event(e) => { if (e.kind == PointerEventKind.up) { Col.columns-set(Col.w); } }
+            moved => { root.resize(root.index, root.width, root.index < 3 ? self.mouse-x - self.pressed-x : self.pressed-x - self.mouse-x); }
+        }
+    }
+}
+
+// Λίστα παραστατικών με ταξινόμηση και σύνολα: τα βιβλία και το παράθυρο «Αναλυτικά».
+export component DocTable inherits Card {
+    in property <[Row]> rows;
+    in property <Totals> totals;
+    in property <bool> income;
+    in property <string> empty-text;
+    // Συμφωνία Φ2: το μέρος κάθε παραστατικού που πέφτει στο κελί, αντί για το σύνολό του.
+    in property <int> parts; // 0 = όχι, 1 = αξία και ΦΠΑ στο κελί, 2 = ποσό Ε3
+    in-out property <int> selected: -1;
+    in-out property <int> sort-column: 0;
+    in-out property <bool> sort-descending: true;
+    callback sorted();
+    callback picked(int);
+    callback opened(int);
+    callback open-party(string);
+    // Καρτέλα συναλλασσομένου: έσοδα και έξοδα μαζί, χωρίς ΑΦΜ και κοινά σύνολα. Η επωνυμία γράφει το βιβλίο.
+    in property <bool> ledger;
+
+    function pick(i: int) {
+        if (i >= 0 && i < root.rows.length) {
+            root.selected = i;
+            root.picked(i);
+            // Η γραμμή να μένει ορατή όταν κινείσαι με τα βέλη.
+            if (-rows-view.content-y > i * 28px) {
+                rows-view.content-y = -i * 28px;
+            } else if (-rows-view.content-y + rows-view.visible-height < (i + 1) * 28px) {
+                rows-view.content-y = rows-view.visible-height - (i + 1) * 28px;
+            }
+        }
+    }
+
+    function sort(column: int) {
+        root.sort-descending = root.sort-column == column ? !root.sort-descending : (column == 0 || column >= 5);
+        root.sort-column = column;
+        root.sorted();
+    }
+
+    // Ως εκεί που η επωνυμία μένει 40px.
+    function resize(column: int, now: length, by: length) {
+        Col.w[column] = clamp(now + by, 40px, max(now, now + party-head.width - 40px));
+    }
+
+    min-height: 160px;
+    clip: true;
+    VerticalLayout {
+        padding: 1px;
+        HorizontalLayout {
+            height: 32px;
+            padding-left: 10px;
+            padding-right: 10px + Col.scrollbar;
+            spacing: 10px;
+            Head { index: 0; title: "Ημ/νία"; min-width: 40px; preferred-width: Col.w[0]; max-width: Col.w[0]; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
+            type-head := Head { index: 1; title: "Τύπος"; horizontal-stretch: 2; min-width: 40px; preferred-width: max(40px, Col.w[1]); max-width: Col.w[1] > 0px ? Col.w[1] : 10000px; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
+            Head { index: 2; title: "Σειρά / Α/Α"; min-width: 40px; preferred-width: Col.w[2]; max-width: Col.w[2]; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
+            party-head := Head { index: 3; title: root.ledger ? "Βιβλίο" : root.income ? "Πελάτης" : "Προμηθευτής"; horizontal-stretch: root.ledger ? 1 : 3; min-width: 40px; preferred-width: 40px; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
+            if !root.ledger: Head { index: 4; title: "ΑΦΜ"; min-width: 40px; preferred-width: Col.w[4]; max-width: Col.w[4]; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
+            Head { index: 8; title: root.parts != 0 ? "Συμμετέχει" : "Κατάσταση"; min-width: 40px; preferred-width: Col.w[8]; max-width: Col.w[8]; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
+            net-head := Head { index: 5; title: "Καθαρή αξία"; right: true; min-width: 40px; preferred-width: Col.w[5]; max-width: Col.w[5]; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
+            vat-head := Head { index: 6; title: "ΦΠΑ"; right: true; min-width: 40px; preferred-width: Col.w[6]; max-width: Col.w[6]; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
+            last-head := Head { index: root.parts == 0 ? 7 : 9; title: root.parts == 0 ? "Σύνολο" : root.parts == 2 ? "Ποσό Ε3" : "Αξία στο κελί"; right: true; min-width: 40px; preferred-width: Col.w[self.index]; max-width: Col.w[self.index]; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
+            if root.parts == 1: Head { index: 10; title: "ΦΠΑ στο κελί"; right: true; min-width: 40px; preferred-width: Col.w[10]; max-width: Col.w[10]; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
+        }
+        Rectangle { height: 2px; background: Tone.ink(root.ledger ? 6 : root.income ? 1 : 2); }
+        keys := FocusScope {
+            vertical-stretch: 1;
+            accessible-role: AccessibleRole.list;
+            accessible-label: root.ledger ? "Παραστατικά συναλλασσομένου" : root.income ? "Παραστατικά εσόδων" : "Παραστατικά εξόδων";
+            key-pressed(event) => {
+                if (event.text == Key.DownArrow) { root.pick(root.selected + 1); return accept; }
+                if (event.text == Key.UpArrow) { root.pick(root.selected - 1); return accept; }
+                if (event.text == Key.Home) { root.pick(0); return accept; }
+                if (event.text == Key.End) { root.pick(root.rows.length - 1); return accept; }
+                if (event.text == Key.Return && root.selected >= 0) { root.opened(root.selected); return accept; }
+                reject
+            }
+            rows-view := ListView {
+                for row[i] in root.rows: Rectangle {
+                    height: 28px;
+                    property <color> ink: root.selected == i ? Palette.accent-foreground : Palette.foreground;
+                    property <color> amount: row.credit && root.selected != i ? Tone.ink(8) : ink;
+                    background: root.selected == i ? Palette.accent-background : touch.has-hover ? Palette.control-background : mod(i, 2) == 1 ? Palette.alternate-background : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.date + " " + row.type + " " + row.number + " " + row.party + " σύνολο " + row.gross + " " + row.status;
+                    accessible-item-selected: root.selected == i;
+                    accessible-action-default => { root.pick(i); }
+                    // Λωρίδα στο χρώμα της κατάστασης.
+                    Rectangle { x: 0px; width: 4px; background: Tone.ink(row.tone); }
+                    touch := TouchArea {
+                        clicked => { keys.focus(); root.pick(i); }
+                        double-clicked => { root.opened(i); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px + Col.scrollbar;
+                        spacing: 10px;
+                        Cell { text: row.date; min-width: 40px; preferred-width: Col.w[0]; max-width: Col.w[0]; color: ink; }
+                        Cell { text: row.type; horizontal-stretch: 2; min-width: 40px; preferred-width: max(40px, Col.w[1]); max-width: Col.w[1] > 0px ? Col.w[1] : 10000px; color: ink; }
+                        Cell { text: row.number; min-width: 40px; preferred-width: Col.w[2]; max-width: Col.w[2]; color: ink; }
+                        Cell { text: row.party; horizontal-stretch: root.ledger ? 1 : 3; min-width: 40px; preferred-width: 40px; font-weight: root.ledger ? 600 : 400; color: root.ledger && root.selected != i ? Tone.ink(row.party == "Έσοδα" ? 1 : 2) : ink; }
+                        if !root.ledger: VatLink {
+                            min-width: 40px; preferred-width: Col.w[4]; max-width: Col.w[4];
+                            vat: row.vat-no;
+                            font-weight: 400;
+                            focusable: false;
+                            tint: root.selected == i ? ink : Tone.ink(3);
+                            clicked => { keys.focus(); root.pick(i); root.open-party(row.vat-no); }
+                        }
+                        VerticalLayout {
+                            min-width: 40px; preferred-width: Col.w[8]; max-width: Col.w[8];
+                            alignment: center;
+                            if root.selected != i: Chip { text: row.status; tone: row.tone; }
+                            if root.selected == i: Cell { text: row.status; color: ink; }
+                        }
+                        Cell { text: row.net; right: true; min-width: 40px; preferred-width: Col.w[5]; max-width: Col.w[5]; color: amount; }
+                        Cell { text: row.vat; right: true; min-width: 40px; preferred-width: Col.w[6]; max-width: Col.w[6]; color: amount; }
+                        if root.parts != 0: Cell { text: row.part; right: true; min-width: 40px; preferred-width: Col.w[9]; max-width: Col.w[9]; font-weight: 600; color: root.selected == i ? ink : Tone.ink(row.tone); }
+                        if root.parts == 1: Cell { text: row.part-vat; right: true; min-width: 40px; preferred-width: Col.w[10]; max-width: Col.w[10]; font-weight: 600; color: root.selected == i ? ink : Tone.ink(row.tone); }
+                        if root.parts == 0: Cell { text: row.gross; right: true; min-width: 40px; preferred-width: Col.w[7]; max-width: Col.w[7]; color: amount; }
+                    }
+                }
+            }
+        }
+        if !root.ledger: Rectangle { height: 1px; background: Palette.border; }
+        // Με x, όχι σε διάταξη: ακριβώς κάτω από τις στήλες όσο κι αν έχουν στενέψει.
+        if !root.ledger: Rectangle {
+            height: 32px;
+            property <length> end: last-head.x + last-head.width;
+            Cell { x: 10px; width: net-head.x - 20px; height: 100%; text: root.totals.label; font-weight: 600; }
+            Cell { x: net-head.x - 1px; width: net-head.width; height: 100%; right: true; text: root.totals.net; font-weight: 600; color: Tone.ink(root.income ? 1 : 2); }
+            Cell { x: vat-head.x - 1px; width: vat-head.width; height: 100%; right: true; text: root.totals.vat; font-weight: 600; }
+            Cell { x: last-head.x - 1px; width: last-head.width; height: 100%; right: true; text: root.parts == 0 ? root.totals.gross : root.totals.part; font-weight: root.parts == 0 ? 600 : 700; }
+            if root.parts == 1: Cell { x: end + 9px; width: parent.width - self.x - 10px - Col.scrollbar; height: 100%; right: true; text: root.totals.part-vat; font-weight: 700; }
+        }
+    }
+    if root.rows.length == 0: Text { text: root.empty-text; opacity: 0.7; }
+}
+
+export component FieldList inherits VerticalLayout {
+    in property <[Field]> fields;
+    in property <length> label-width: 140px;
+    alignment: start;
+    spacing: 3px;
+    for f in root.fields: HorizontalLayout {
+        spacing: 8px;
+        Text { width: root.label-width; text: f.label; opacity: 0.7; wrap: word-wrap; }
+        Value { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: f.value; single-line: false; wrap: word-wrap; accessible-label: f.label; }
+    }
+}

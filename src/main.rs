@@ -1,0 +1,1674 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Βιβλίο εσόδων-εξόδων myDATA, μόνο για ανάγνωση. Σχεδίαση μόνο με CPU (Slint software renderer).
+
+mod auth;
+mod codec;
+mod db;
+mod document;
+mod e3;
+mod f2_form;
+mod mydata;
+mod names;
+mod pdf;
+mod reports;
+mod retrieve;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use chrono::{Datelike, Local, Months, NaiveDate};
+use auth::Vault;
+use db::{BookRow, Company};
+use mydata::Kind;
+use reports::{Amounts, ReportDoc};
+use retrieve::Job;
+use rusqlite::Connection;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
+
+slint::include_modules!();
+
+/// Πιστωτικά: μειώνουν έσοδα/έξοδα (όπως CREDIT_INVOICE_TYPES του mydata-classifier).
+const CREDIT: [&str; 5] = ["4", "5.1", "5.2", "11.4", "13.31"];
+// Τιμές του `dialog` στο app.slint (FETCH: μόνο ως επόμενη ενέργεια).
+const EDIT: i32 = 2;
+const UNLOCK: i32 = 3;
+const CREATE_USER: i32 = 4;
+const FETCH: i32 = 5;
+const NO_XML: &str = "Δεν υπάρχει αποθηκευμένο XML (τοπική εγγραφή του mydata-classifier).";
+const BAD_DATES: &str = "Δώσε έγκυρες ημερομηνίες (ηη/μμ/εεεε), με το «Από» πριν από το «Έως».";
+
+const MONTHS: [&str; 12] = ["Ιαν.", "Φεβ.", "Μαρ.", "Απρ.", "Μαΐ.", "Ιουν.", "Ιουλ.", "Αυγ.", "Σεπ.", "Οκτ.", "Νοέ.", "Δεκ."];
+const QUARTERS: [&str; 4] = ["Α΄ τρίμηνο", "Β΄ τρίμηνο", "Γ΄ τρίμηνο", "Δ΄ τρίμηνο"];
+
+/// Κοινά για όλα τα παράθυρα.
+struct State {
+    conn: Connection,
+    companies: Vec<Company>,
+    vault: Option<Vault>,
+    /// Το κλειδί φυλάσσεται στα Windows: ανοίγει χωρίς κωδικό.
+    remembered: bool,
+    /// Ανοιχτά παράθυρα (τα κλειστά φεύγουν στο επόμενο άνοιγμα).
+    windows: Vec<AppWindow>,
+    lists: Vec<ListWindow>,
+    documents: Vec<((i64, String), DocWindow)>,
+    /// Καρτέλες συναλλασσομένων: εταιρεία και ΑΦΜ.
+    parties: Vec<((i64, String), PartyWindow)>,
+    /// Η φόρμα ανάκτησης και η εταιρεία της· μία, γιατί μία ανάκτηση τρέχει τη φορά.
+    fetching: Option<(i64, FetchWindow)>,
+}
+
+type Shared = Rc<RefCell<State>>;
+
+/// Τι δείχνει ένα κύριο παράθυρο.
+#[derive(Default)]
+struct View {
+    shown: Vec<BookRow>,
+    years: Vec<i32>,
+    company: i64,
+    /// Περίοδος που έδειχνε το Φ2 (έτος, τριμηνιαία)· αλλάζει με την εταιρεία.
+    vat_ready: bool,
+    /// Συμφωνία Φ2 της περιόδου: έσοδα, έξοδα.
+    agreement: Vec<reports::Matrix>,
+    /// Ανάλυση Ε3 του έτους και οι λογαριασμοί της.
+    e3: e3::Page,
+    accounts: Vec<reports::Account>,
+}
+
+impl State {
+    fn company(&self, ui: &AppWindow) -> Option<&Company> {
+        usize::try_from(ui.get_company()).ok().and_then(|i| self.companies.get(i))
+    }
+
+    fn forget_closed(&mut self) {
+        // Όσο τρέχει ανάκτηση, το παράθυρό της περιμένει το τέλος της.
+        self.windows.retain(|w| w.window().is_visible() || w.get_busy());
+        self.lists.retain(|w| w.window().is_visible());
+        self.documents.retain(|(_, w)| w.window().is_visible());
+        self.parties.retain(|(_, w)| w.window().is_visible());
+    }
+}
+
+fn parse_date(s: &str) -> Option<NaiveDate> {
+    // %Y δέχεται και «26»: έτος 26 μ.Χ.
+    NaiveDate::parse_from_str(s.trim(), "%d/%m/%Y").ok().filter(|d| d.year() >= 2020)
+}
+
+const MONTH_NAMES: [&str; 12] =
+    ["Ιανουάριος", "Φεβρουάριος", "Μάρτιος", "Απρίλιος", "Μάιος", "Ιούνιος", "Ιούλιος", "Αύγουστος", "Σεπτέμβριος", "Οκτώβριος", "Νοέμβριος", "Δεκέμβριος"];
+
+/// Ημέρα `months` μήνες και `days` ημέρες μετά· εκτός των ετών που δέχεται το parse_date μένει στη θέση της.
+fn step(date: NaiveDate, months: i32, days: i32) -> NaiveDate {
+    let by = Months::new(months.unsigned_abs());
+    let moved = if months < 0 { date.checked_sub_months(by) } else { date.checked_add_months(by) };
+    moved.and_then(|d| d.checked_add_signed(chrono::Duration::days(days.into()))).filter(|d| (2020..=2099).contains(&d.year())).unwrap_or(date)
+}
+
+/// Έξι εβδομάδες από Δευτέρα, γύρω από τον μήνα της ημέρας.
+fn month_days(date: NaiveDate) -> Vec<Day> {
+    let first = date - chrono::Duration::days(date.day0().into());
+    let monday = first - chrono::Duration::days(first.weekday().num_days_from_monday().into());
+    let day = |d: NaiveDate| Day {
+        label: d.day().to_string().into(),
+        date: d.format("%d/%m/%Y").to_string().into(),
+        inside: d.month() == date.month(),
+        valid: d.year() >= 2020,
+    };
+    monday.iter_days().take(42).map(day).collect()
+}
+
+/// Κάθε παράθυρο με πεδία ημερομηνίας έχει το δικό του Calendar.
+fn wire_calendar(c: Calendar) {
+    let at = |s: SharedString| parse_date(&s).unwrap_or_else(|| Local::now().date_naive());
+    c.on_days(move |s| model(month_days(at(s))));
+    c.on_title(move |s| format!("{} {}", MONTH_NAMES[at(s.clone()).month0() as usize], at(s).year()).into());
+    c.on_move(move |s, months, days| step(at(s), months, days).format("%d/%m/%Y").to_string().into());
+}
+
+fn dates(ui: &AppWindow) -> Option<(NaiveDate, NaiveDate)> {
+    let (from, to) = (parse_date(&ui.get_from())?, parse_date(&ui.get_to())?);
+    (from <= to).then_some((from, to))
+}
+
+/// 1234.5 → «1.234,50»
+fn money(v: f64) -> String {
+    let cents = (v * 100.0).round() as i64;
+    let digits = (cents.abs() / 100).to_string();
+    let mut out = String::from(if cents < 0 { "-" } else { "" });
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    format!("{out},{:02}", cents.abs() % 100)
+}
+
+/// Για αναζήτηση/ταξινόμηση: πεζά, χωρίς τόνους, ς = σ.
+fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'ά' => 'α',
+            'έ' => 'ε',
+            'ή' => 'η',
+            'ί' | 'ϊ' | 'ΐ' => 'ι',
+            'ό' => 'ο',
+            'ύ' | 'ϋ' | 'ΰ' => 'υ',
+            'ώ' => 'ω',
+            'ς' => 'σ',
+            c => c,
+        })
+        .collect()
+}
+
+fn type_name(code: &str) -> String {
+    match names::find(names::INVOICE_TYPES, code) {
+        Some(name) => format!("{code} {name}"),
+        None => code.to_string(),
+    }
+}
+
+fn number(series: &str, aa: &str) -> String {
+    [series, aa].iter().filter(|s| !s.is_empty() && **s != "0").copied().collect::<Vec<_>>().join(" / ")
+}
+
+/// Σειρά «φυσική» για αριθμούς: 9 πριν από 10.
+fn number_key(r: &BookRow) -> (String, u64, String) {
+    (fold(&r.series), r.aa.parse().unwrap_or(u64::MAX), r.aa.clone())
+}
+
+fn sort_rows(rows: &mut [BookRow], column: i32, descending: bool) {
+    rows.sort_by(|a, b| {
+        let by = match column {
+            1 => a.invoice_type.cmp(&b.invoice_type),
+            2 => number_key(a).cmp(&number_key(b)),
+            3 => fold(&a.party).cmp(&fold(&b.party)),
+            4 => a.vat_no.cmp(&b.vat_no),
+            5 => a.net.total_cmp(&b.net),
+            6 => a.vat.total_cmp(&b.vat),
+            7 => a.gross.total_cmp(&b.gross),
+            8 => a.status.cmp(&b.status),
+            9 => a.part.0.total_cmp(&b.part.0),
+            10 => a.part.1.total_cmp(&b.part.1),
+            _ => a.date.cmp(&b.date),
+        };
+        let by = by.then(a.date.cmp(&b.date)).then(a.mark.cmp(&b.mark));
+        if descending { by.reverse() } else { by }
+    });
+}
+
+fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items))
+}
+
+fn say(ui: &AppWindow, message: &str, failed: bool) {
+    ui.set_status(message.into());
+    ui.set_failed(failed);
+}
+
+/// Νέα λίστα εταιρειών σε όλα τα παράθυρα· το καθένα κρατά την εταιρεία του (αλλιώς την ενεργή του mydata-classifier).
+fn reload_companies(state: &mut State) -> Result<(), String> {
+    let old = std::mem::replace(&mut state.companies, db::companies(&state.conn)?);
+    let active = db::active_company(&state.conn)?;
+    for ui in &state.windows {
+        let id = usize::try_from(ui.get_company()).ok().and_then(|i| old.get(i)).map_or(active, |c| c.id);
+        fill_companies(ui, state, id);
+    }
+    Ok(())
+}
+
+fn fill_companies(ui: &AppWindow, state: &State, select: i64) {
+    let labels = state.companies.iter().map(|c| format!("{} · {}{}", c.name, c.vat, if c.prod { "" } else { " (δοκιμαστικό)" }).into());
+    ui.set_companies(model(labels.collect()));
+    let index = state.companies.iter().position(|c| c.id == select).or((!state.companies.is_empty()).then_some(0));
+    ui.set_company(index.map_or(-1, |i| i as i32));
+}
+
+/// Ξανασχεδιάζει κάθε κύριο παράθυρο (μετά από ανάκτηση, αλλαγή εταιρείας ή βάσης).
+fn reload_all(state: &Shared) {
+    let windows: Vec<_> = state.borrow().windows.iter().map(|w| w.as_weak()).collect();
+    windows.iter().filter_map(Weak::upgrade).for_each(|w| w.invoke_reload());
+}
+
+/// Η τρέχουσα οθόνη από τη βάση, με τα τρέχοντα φίλτρα.
+fn reload(ui: &AppWindow, state: &State, view: &mut View) -> Result<(), String> {
+    ui.set_remembered(state.remembered);
+    let company = state.company(ui).cloned().unwrap_or_default();
+    let today = Local::now().date_naive();
+    if view.company != company.id {
+        *view = View { company: company.id, ..Default::default() };
+        ui.set_selected(-1);
+    }
+    // Έτη: όσα έχουν παραστατικά και το τρέχον· η επιλογή μένει στο ίδιο έτος.
+    let mut years = db::years(&state.conn, company.id)?;
+    if !years.contains(&today.year()) {
+        years.push(today.year());
+        years.sort_by(|a, b| b.cmp(a));
+    }
+    if years != view.years {
+        let old = std::mem::replace(&mut view.years, years);
+        let place = |i: i32| {
+            let year = old.get(i as usize).copied().unwrap_or(today.year());
+            view.years.iter().position(|y| *y == year).unwrap_or(0) as i32
+        };
+        let (book, vat) = (place(ui.get_book_year()), place(ui.get_vat_year()));
+        ui.set_years(model(view.years.iter().map(|y| y.to_string().into()).collect()));
+        ui.set_book_year(book);
+        ui.set_vat_year(vat);
+    }
+    match ui.get_page() {
+        0 | 1 => reload_documents(ui, state, view, &company),
+        2 => reload_year(ui, state, view, &company),
+        3 => reload_vat(ui, state, view, &company),
+        _ => {
+            let path = db::data_dir().join("mydata.db").display().to_string();
+            let entry = |label: &str, value: &str| Field { label: label.into(), value: value.into() };
+            ui.set_info(model(vec![
+                entry("Εταιρεία", &company.name),
+                entry("ΑΦΜ", &company.vat),
+                entry("Περιβάλλον", if company.prod { "Παραγωγικό" } else { "Δοκιμαστικό" }),
+                entry("Δηλώσεις ΦΠΑ", if company.quarterly { "Τριμηνιαίες" } else { "Μηνιαίες" }),
+                entry("Αρχείο βάσης", &path),
+            ]));
+            Ok(())
+        }
+    }
+}
+
+/// Με το πρόσημο των βιβλίων: τα πιστωτικά αφαιρούνται.
+fn signed(mut rows: Vec<BookRow>) -> Vec<BookRow> {
+    for r in rows.iter_mut().filter(|r| CREDIT.contains(&r.invoice_type.as_str())) {
+        (r.net, r.vat, r.gross) = (-r.net, -r.vat, -r.gross);
+    }
+    rows
+}
+
+/// Κατάσταση και χρώμα της (Tone στο common.slint).
+fn status(key: &str) -> (&str, i32) {
+    match key {
+        "unclassified" => ("Αχαρακτήριστο", 5),
+        "classified" => ("Χαρακτηρισμένο", 6),
+        "sent" => ("Απεσταλμένο", 7),
+        "confirmed" => ("Ολοκληρωμένο", 1),
+        // Συμμετοχή ενός παραστατικού σε κελί της Συμφωνίας Φ2.
+        "whole" => ("Ολόκληρο", 1),
+        "partial" => ("Μερικώς", 5),
+        other => (other, 0),
+    }
+}
+
+fn table(rows: &[BookRow]) -> (ModelRc<Row>, Totals) {
+    let sum = |f: fn(&BookRow) -> f64| money(rows.iter().map(f).sum()).into();
+    let totals = Totals {
+        label: format!("Σύνολα ({} παραστατικά, τα πιστωτικά αφαιρούνται)", rows.len()).into(),
+        net: sum(|r| r.net),
+        vat: sum(|r| r.vat),
+        gross: sum(|r| r.gross),
+        ..Default::default()
+    };
+    let view = rows.iter().map(|r| Row {
+        date: r.date.format("%d/%m/%Y").to_string().into(),
+        r#type: type_name(&r.invoice_type).into(),
+        number: number(&r.series, &r.aa).into(),
+        party: r.party.as_str().into(),
+        vat_no: r.vat_no.as_str().into(),
+        net: money(r.net).into(),
+        vat: money(r.vat).into(),
+        gross: money(r.gross).into(),
+        part: money(r.part.0).into(),
+        part_vat: money(r.part.1).into(),
+        status: status(&r.status).0.into(),
+        tone: status(&r.status).1,
+        credit: CREDIT.contains(&r.invoice_type.as_str()),
+    });
+    (model(view.collect()), totals)
+}
+
+/// Βιβλίο εσόδων ή εξόδων. Η επιλογή μένει στο ίδιο παραστατικό.
+fn reload_documents(ui: &AppWindow, state: &State, view: &mut View, company: &Company) -> Result<(), String> {
+    let range = dates(ui);
+    match range {
+        None => say(ui, BAD_DATES, true),
+        Some(_) if ui.get_status() == BAD_DATES => say(ui, "", false),
+        _ => {}
+    }
+    let kept = usize::try_from(ui.get_selected()).ok().and_then(|i| view.shown.get(i)).map(|r| r.mark.clone());
+    let kind = if ui.get_page() == 0 { Kind::Income } else { Kind::Expense };
+    let mut rows = match range {
+        Some((from, to)) => signed(db::book(&state.conn, company, kind, from, to)?),
+        None => vec![],
+    };
+    let words: Vec<String> = fold(&ui.get_search()).split_whitespace().map(String::from).collect();
+    rows.retain(|r| {
+        let hay = fold(&format!("{} {} {} {} {}", r.party, r.vat_no, number(&r.series, &r.aa), type_name(&r.invoice_type), r.mark));
+        words.iter().all(|w| hay.contains(w))
+    });
+    sort_rows(&mut rows, ui.get_sort_column(), ui.get_sort_descending());
+    let (table, totals) = table(&rows);
+    ui.set_rows(table);
+    ui.set_totals(totals);
+    ui.set_selected(kept.and_then(|m| rows.iter().position(|r| r.mark == m)).map_or(-1, |i| i as i32));
+    view.shown = rows;
+    Ok(())
+}
+
+fn year_docs(state: &State, company: i64, kind: Kind, year: i32) -> Result<Vec<ReportDoc>, String> {
+    let day = |m, d| NaiveDate::from_ymd_opt(year, m, d).ok_or("Μη έγκυρο έτος.");
+    let mut docs = db::report_docs(&state.conn, company, kind, day(1, 1)?, day(12, 31)?, false)?;
+    docs.retain(|d| !d.informational());
+    Ok(docs)
+}
+
+/// Ποσά ανά μήνα που έχει ήδη φτάσει: στο τρέχον έτος έως και τον τρέχοντα.
+fn book_months(docs: &[ReportDoc], kind: Kind, unclassified: bool, stock: bool, year: i32, today: NaiveDate) -> Vec<Amounts> {
+    let last = if year == today.year() { today.month() as usize } else { 12 };
+    reports::monthly(docs.iter().filter(|d| reports::counts(kind, &d.status, unclassified)), stock)[..last].to_vec()
+}
+
+fn reload_year(ui: &AppWindow, state: &State, view: &mut View, company: &Company) -> Result<(), String> {
+    let today = Local::now().date_naive();
+    let year = view.years[ui.get_book_year().max(0) as usize];
+    let (unclassified, quarterly, stock) = (ui.get_book_unclassified(), ui.get_book_quarterly(), db::stock_in_yearly(&state.conn)?);
+    let docs = [year_docs(state, company.id, Kind::Income, year)?, year_docs(state, company.id, Kind::Expense, year)?];
+    // Πάντα μόνο τα χαρακτηρισμένα, όλου του έτους: το αχαρακτήριστο δεν έχει λογαριασμό Ε3.
+    let before = [year_docs(state, company.id, Kind::Income, year - 1)?, year_docs(state, company.id, Kind::Expense, year - 1)?];
+    fn classified(docs: &[ReportDoc], kind: Kind) -> impl Iterator<Item = &ReportDoc> {
+        docs.iter().filter(move |d| reports::counts(kind, &d.status, false))
+    }
+    let p = reports::profit(classified(&docs[0], Kind::Income), classified(&docs[1], Kind::Expense));
+    let prev = reports::profit(classified(&before[0], Kind::Income), classified(&before[1], Kind::Expense));
+    let unsure = reports::unsure(&p, &prev, year, today.year());
+    let sums = |docs, kind| reports::total(&reports::monthly(classified(docs, kind), true));
+    let (income_sums, expense_sums) = (sums(&docs[0], Kind::Income), sums(&docs[1], Kind::Expense));
+    let payer = db::tax_payer(&state.conn, company.id)?;
+    let prepaid = payer.tax(prev.profit, year - 1, sums(&before[0], Kind::Income)[2], 0.0).prepay;
+    let tax = payer.tax(p.profit, year, income_sums[2], prepaid);
+    view.e3 = e3::page(year, &p, &prev, [income_sums[0], expense_sums[0]], &tax, unsure.as_deref());
+    ui.set_e3(E3Page {
+        title: format!("Καθαρό κέρδος {year} · ανά χαρακτηρισμό Ε3").into(),
+        lines: model(view.e3.lines.clone()),
+        profit: model(view.e3.profit.clone()),
+        warning: view.e3.warning.as_str().into(),
+        tax: model(view.e3.tax.clone()),
+        tax_note: e3::TAX_NOTE.into(),
+        note: view.e3.note.as_str().into(),
+    });
+    let mut notes = vec![];
+    if let Some(why) = &unsure {
+        notes.push(format!("Επισφαλές: {why}."));
+    }
+    if p.depreciation == 0.0 && [p.assets, prev.assets, prev.depreciation].iter().any(|v| *v != 0.0) {
+        notes.push(format!("Χωρίς καταχωρημένες αποσβέσεις (E3_587) στο {year}."));
+    }
+    ui.set_book_profit_note(notes.join(" ").into());
+    ui.set_book_unclassified_count(docs.iter().flatten().filter(|d| d.status == "unclassified").count() as i32);
+    let income = book_months(&docs[0], Kind::Income, unclassified, stock, year, today);
+    let expense = book_months(&docs[1], Kind::Expense, unclassified, stock, year, today);
+
+    let step = if quarterly { 3 } else { 1 };
+    let dash = |v: f64| -> SharedString { if v == 0.0 { "–".into() } else { money(v).into() } };
+    // Καθαρή αξία, υπόλοιπο, και μετά οι υπόλοιπες στήλες.
+    let cells = |a: &Amounts, balance: SharedString| {
+        let mut row: Vec<SharedString> = a.iter().map(|v| dash(*v)).collect();
+        row.insert(1, balance);
+        model(row)
+    };
+    let mut rows = vec![];
+    for (i, (inc, exp)) in income.chunks(step).zip(expense.chunks(step)).enumerate() {
+        let (inc, exp) = (reports::total(inc), reports::total(exp));
+        let label: SharedString = if quarterly { QUARTERS[i] } else { MONTHS[i] }.into();
+        let current = year == today.year() && today.month0() as usize / step == i;
+        let negative = inc[0] < exp[0];
+        let row = |kind: &str, a: &Amounts, balance: SharedString| YearRow {
+            negative,
+            label: label.clone(),
+            kind: kind.into(),
+            income: kind == "Έσοδα",
+            cells: cells(a, balance),
+            period: i as i32,
+            current,
+        };
+        rows.push(row("Έσοδα", &inc, dash(inc[0] - exp[0])));
+        rows.push(row("Έξοδα", &exp, "".into()));
+    }
+    let (inc, exp) = (reports::total(&income), reports::total(&expense));
+    let diff: Amounts = std::array::from_fn(|i| reports::round2(inc[i] - exp[i]));
+    let mut totals = vec![];
+    for (kind, a, balance) in [("Έσοδα", &inc, dash(diff[0])), ("Έξοδα", &exp, "".into()), ("Διαφορά", &diff, "".into())] {
+        let label = if kind == "Έσοδα" { format!("Σύνολα {year}") } else { String::new() };
+        totals.push(YearRow { negative: diff[0] < 0.0, label: label.into(), kind: kind.into(), income: kind == "Έσοδα", cells: cells(a, balance), period: -1, current: false });
+    }
+    ui.set_book_rows(model(rows));
+    ui.set_book_totals(model(totals));
+    let figure = |label: &str, v: f64, tone| Figure { label: label.into(), value: format!("{} €", money(v)).into(), tone };
+    ui.set_book_figures(model(vec![
+        figure("Έσοδα", inc[0], 1),
+        figure("Έξοδα", exp[0], 2),
+        figure("Υπόλοιπο εσ. − εξ.", diff[0], if diff[0] < 0.0 { 8 } else { 1 }),
+        figure("ΦΠΑ εκροών − εισροών", diff[1], 3),
+    ]));
+    ui.set_book_profit(model(vec![
+        figure("Έσοδα Ε3", p.income, 1),
+        figure("− Κόστος πωληθέντων", p.cogs, 2),
+        figure("− Έξοδα χρήσης", reports::round2(p.expense - p.depreciation), 2),
+        figure("− Αποσβέσεις παγίων", p.depreciation, 2),
+        figure("= Καθαρό κέρδος", p.profit, if p.profit < 0.0 { 8 } else { 1 }),
+    ]));
+    ui.set_book_assets(format!("{} €", money(p.assets)).into());
+    view.accounts = p.accounts;
+    Ok(())
+}
+
+/// Ποσό που έγραψε ο χρήστης: «1.234,56», «1234.56»· None όταν είναι κενό.
+fn typed_amount(s: &str) -> Result<Option<f64>, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let plain = if s.contains(',') { s.replace('.', "").replace(',', ".") } else { s.to_string() };
+    plain.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).map(Some).ok_or_else(|| format!("«{s}»: δεν είναι έγκυρο ποσό."))
+}
+
+fn reload_vat(ui: &AppWindow, state: &State, view: &mut View, company: &Company) -> Result<(), String> {
+    let quarterly = company.quarterly;
+    if !view.vat_ready {
+        let (year, n) = reports::vat_due(Local::now().date_naive(), quarterly);
+        // Χωρίς παραστατικά στο έτος που δηλώνεται: η ίδια περίοδος του νεότερου έτους.
+        ui.set_vat_year(view.years.iter().position(|y| *y == year).unwrap_or(0) as i32);
+        ui.set_vat_periods(model(if quarterly { QUARTERS.to_vec() } else { MONTHS.to_vec() }.into_iter().map(SharedString::from).collect()));
+        ui.set_vat_period(n as i32 - 1);
+        ui.set_vat_credit("".into());
+        ui.set_vat_debit("".into());
+        view.vat_ready = true;
+    }
+    let (year, n) = (view.years[ui.get_vat_year().max(0) as usize], ui.get_vat_period().max(0) as u32 + 1);
+    let (from, to) = reports::vat_bounds(year, quarterly, n);
+    let first = view.years.last().copied().unwrap_or(year);
+    let docs = |kind, from, to, xml| db::report_docs(&state.conn, company.id, kind, from, to, xml);
+    let start = NaiveDate::from_ymd_opt(first, 1, 1).ok_or("Μη έγκυρο έτος.")?;
+    let auto = reports::vat_carry(&docs(Kind::Income, start, from, false)?, &docs(Kind::Expense, start, from, false)?, first, year, quarterly, n);
+    let (credit, debit) = (typed_amount(&ui.get_vat_credit()), typed_amount(&ui.get_vat_debit()));
+    match credit.as_ref().and(debit.as_ref()) {
+        Err(e) => say(ui, e, true),
+        Ok(_) if ui.get_failed() => say(ui, "", false),
+        _ => {}
+    }
+    let (credit, debit) = (credit.ok().flatten(), debit.ok().flatten());
+    let (income, expense) = (docs(Kind::Income, from, to, true)?, docs(Kind::Expense, from, to, true)?);
+    let (c, invoiced) = reports::f2(income.iter(), expense.iter(), credit.unwrap_or(auto.0), debit.unwrap_or(auto.1));
+    view.agreement = reports::reconcile(&income, &expense).into();
+    ui.set_vat_range(format!("{} – {}", from.format("%d/%m/%Y"), to.format("%d/%m/%Y")).into());
+    ui.set_vat_income(agreement(&view.agreement[0], INCOME_NOTE));
+    ui.set_vat_expense(agreement(&view.agreement[1], EXPENSE_NOTE));
+
+    ui.set_vat_values(model(f2_values(company, year, quarterly, n, (from, to), &c)));
+    ui.set_vat_auto_credit(money(auto.0).into());
+    ui.set_vat_auto_debit(money(auto.1).into());
+    let mut notes = vec![];
+    if c["carry"] != 0.0 {
+        notes.push(format!("Χρεωστικό υπόλοιπο {} € (έως 30 €) — δεν αποδίδεται· μεταφέρεται στον κωδ. 483 της επόμενης φορολογικής περιόδου.", money(c["carry"])));
+    }
+    for (code, typed, auto, source) in [
+        ("483", debit, auto.1, "αυτόματα — χρεωστικό έως 30 € της προηγούμενης περιόδου"),
+        ("401", credit, auto.0, "αυτόματα, από το 502 της προηγούμενης περιόδου"),
+    ] {
+        if c[code] != 0.0 {
+            let source = if typed.is_some() { format!("χειροκίνητη τιμή (αυτόματα θα ήταν {})", money(auto)) } else { source.into() };
+            notes.push(format!("Κωδ. {code}: {source}."));
+        }
+    }
+    if c["402"] != 0.0 || c["422"] != 0.0 {
+        let code = if c["422"] != 0.0 { "422" } else { "402" };
+        notes.push(format!("Κωδ. {code}: διαφορά στρογγυλοποίησης ανάμεσα στον φόρο κατά συντελεστή και στον ΦΠΑ των τιμολογίων ({}).", money(invoiced)));
+    }
+    ui.set_vat_notes(model(notes.into_iter().map(SharedString::from).collect()));
+    Ok(())
+}
+
+/// Κενό για στήλες που δεν είναι κωδικοί του εντύπου.
+fn column_code(col: &str) -> &str {
+    if col.parse::<u32>().is_ok() { col } else { "" }
+}
+
+fn column_name(col: &str) -> &'static str {
+    match col {
+        "301" => "Εκροές 13%",
+        "302" => "Εκροές 6%",
+        "303" => "Εκροές 24%",
+        "304" => "Εκροές 9%",
+        "305" => "Εκροές 4%",
+        "306" => "Εκροές 17%",
+        "309" => "Εκροές 3%",
+        "331" => "ΦΠΑ 13%",
+        "332" => "ΦΠΑ 6%",
+        "333" => "ΦΠΑ 24%",
+        "334" => "ΦΠΑ 9%",
+        "335" => "ΦΠΑ 4%",
+        "336" => "ΦΠΑ 17%",
+        "339" => "ΦΠΑ 3%",
+        "361" => "Αγορές εσωτερικού",
+        "362" => "Πάγια",
+        "363" => "Εισαγωγές",
+        "364" => "Ενδοκ. αποκτήσεις",
+        "365" => "Ενδοκ. υπηρεσίες",
+        "366" => "Πράξεις λήπτη",
+        "381" => "ΦΠΑ αγορών",
+        "382" => "ΦΠΑ παγίων",
+        "383" => "ΦΠΑ εισαγωγών",
+        "384" => "ΦΠΑ ενδοκ. αποκτ.",
+        "385" => "ΦΠΑ ενδοκ. υπηρ.",
+        "386" => "ΦΠΑ πράξ. λήπτη",
+        "342" => "Ενδοκ. παραδόσεις",
+        "345" => "Ενδοκ. παροχές υπηρεσιών",
+        "348" => "Εξαγωγές, πλοία & αεροσκάφη",
+        "349" => "Λοιπές χωρίς ΦΠΑ, με έκπτωση",
+        "310" => "Απαλλασσόμενες χωρίς έκπτωση",
+        reports::ND => "ΦΠΑ μη εκπιπτόμενος",
+        reports::A46 => "Άρθρο 46 (39β), αξία",
+        reports::A46V => "ΦΠΑ άρθρου 46, με την πληρωμή",
+        _ => "Εκτός Φ2",
+    }
+}
+
+const INCOME_NOTE: &str = "Ο ΦΠΑ εκροών είναι βάση × συντελεστής, όπως στο Φ2· η διαφορά στρογγυλοποίησης από τα τιμολόγια μπαίνει στο 422 ή στο 402. Εκτός Φ2: γραμμές χωρίς ΦΠΑ που δεν έχουν δικό τους κωδικό.";
+const EXPENSE_NOTE: &str = "Εκτός Φ2: χωρίς χαρακτηρισμό ΦΠΑ, αχαρακτήριστα, απορριφθέντα ή ακυρωμένα, μη διαβιβασμένα. ΦΠΑ μη εκπιπτόμενος: ο ΦΠΑ που δεν μπαίνει στις εισροές. Οι πράξεις λήπτη (364–366) μπαίνουν και στις εκροές και στο 313.";
+
+fn agreement(m: &reports::Matrix, note: &str) -> Agreement {
+    let cells = |vals: &[f64]| model(vals.iter().map(|v| if *v == 0.0 { "".into() } else { money(*v).into() }).collect::<Vec<SharedString>>());
+    let row = |(e3, vals, net): &(String, Vec<f64>, f64)| AgreementRow {
+        code: e3.into(),
+        name: match e3.as_str() {
+            "" => "Χωρίς χαρακτηρισμό Ε3",
+            reports::INFO_ROW => "Πληρωμές άρθρου 46 (39β): πληροφοριακά, ο ΦΠΑ στο Φ2",
+            e => names::find(names::CLS_TYPES, e).unwrap_or_default(),
+        }
+        .into(),
+        cells: cells(vals),
+        net: money(*net).into(),
+    };
+    let column = |c: &&str| AgreementColumn {
+        code: column_code(c).into(),
+        name: column_name(c).into(),
+        // 0 = το χρώμα του βιβλίου.
+        tone: match *c {
+            reports::OUT => 5,
+            reports::ND => 8,
+            reports::A46 | reports::A46V => 4,
+            c if reports::is_base(c) => 0,
+            _ => 3,
+        },
+    };
+    Agreement {
+        columns: model(m.cols.iter().map(column).collect()),
+        rows: model(m.rows.iter().map(row).collect()),
+        totals: cells(&m.totals),
+        net: money(m.net).into(),
+        total: money(m.total).into(),
+        difference: money(m.total - m.net).into(),
+        ok: m.ok,
+        note: note.into(),
+    }
+}
+
+fn rgb(c: u32) -> slint::Color {
+    slint::Color::from_argb_encoded(0xff00_0000 | c)
+}
+
+fn area([x, y, w, h]: f2_form::Rect, color: slint::Color) -> Area {
+    Area { x, y, w, h, color }
+}
+
+/// Ό,τι είναι τυπωμένο στο έντυπο: ίδιο για κάθε εταιρεία και περίοδο.
+fn draw_f2(ui: &AppWindow) {
+    let (fills, lines): (Vec<_>, Vec<_>) = (f2_form::FILLS.to_vec(), f2_form::LINES.to_vec());
+    ui.set_vat_fills(model(fills.into_iter().map(|(at, c)| area(at, rgb(c))).collect()));
+    ui.set_vat_lines(model(lines.into_iter().map(|(at, thick)| Stroke { x: at[0], y: at[1], w: at[2], h: at[3], thick }).collect()));
+    ui.set_vat_signs(model(f2_form::SIGNS.iter().map(|at| area(*at, rgb(0))).collect()));
+    ui.set_vat_notes_area(area(f2_form::NOTES, rgb(0)));
+    ui.set_vat_size(area([0.0, 0.0, f2_form::SIZE[0], f2_form::SIZE[1]], rgb(0)));
+    let printed = f2_form::RUNS.iter().filter(|r| !r.text.starts_with('@')).map(|r| run(r, r.text.into()));
+    ui.set_vat_printed(model(printed.collect()));
+}
+
+fn run(r: &f2_form::Run, text: SharedString) -> Mark {
+    let [x, y, w, h] = r.at;
+    Mark { x, y, w, h, text, size: r.size, bold: r.bold, italic: r.italic, mono: r.mono, color: rgb(r.color), spacing: r.spacing, align: r.align, ..Default::default() }
+}
+
+/// Ό,τι συμπληρώνεται: στοιχεία, περίοδος και ποσά (κενό όταν είναι 0).
+fn f2_values(company: &Company, year: i32, quarterly: bool, n: u32, (from, to): (NaiveDate, NaiveDate), c: &reports::Codes) -> Vec<Mark> {
+    let filled = f2_form::RUNS.iter().filter_map(|r| {
+        let (text, label) = match r.text {
+            "@NAME" => (company.name.clone(), "Επωνυμία"),
+            "@VAT" => (company.vat.clone(), "ΑΦΜ"),
+            "@YEAR" => (year.to_string(), "Έτος"),
+            "@FROM" => (from.format("%d/%m/%y").to_string(), "Από"),
+            "@TO" => (to.format("%d/%m/%y").to_string(), "Έως"),
+            _ => return None,
+        };
+        let m = run(r, text.into());
+        // Αριστερή στοίχιση: ο χώρος ως το περιθώριο, όχι το πλάτος του δείγματος με το οποίο έγινε η μέτρηση.
+        let w = if m.align == 0 { f2_form::SIZE[0] - 25.0 - m.x } else { m.w };
+        Some(Mark { label: label.into(), w, ..m })
+    });
+    let mark = |[x, y, w, h]: f2_form::Rect, text: String, label: String| Mark {
+        x, y, w: w - 5.0, h, text: text.into(), label: label.into(), size: 12.5, mono: true, color: rgb(0x111111), align: 2, ..Default::default()
+    };
+    let amounts = f2_form::CELLS.iter().filter_map(|(code, at)| {
+        let v = c.get(code).filter(|v| **v != 0.0)?;
+        let m = mark(*at, money(*v), format!("Κωδικός {code}"));
+        let total = ["307", "337", "311", "312", "367", "387", "430", "470", "480", "502"].contains(code);
+        Some(if *code == "511" { Mark { bold: true, color: rgb(0xb3261e), pay: true, ..m } } else { Mark { bold: total, ..m } })
+    });
+    let period = f2_form::PERIODS[if quarterly { 12 } else { 0 } + n as usize - 1];
+    let cross = Mark { size: 15.0, bold: true, mono: false, align: 1, w: period[2], ..mark(period, "X".into(), "Φορολογική περίοδος".into()) };
+    filled.chain(amounts).chain([cross]).collect()
+}
+
+/// Φέρνει μπροστά το παράθυρο του `key`, αν είναι ήδη ανοιχτό.
+fn raise<W: ComponentHandle>(open: &[((i64, String), W)], key: &(i64, String)) -> Result<bool, String> {
+    let Some((_, w)) = open.iter().find(|(k, _)| k == key) else { return Ok(false) };
+    // Κρύψιμο και εμφάνιση: το Slint δεν έχει «φέρε μπροστά».
+    w.hide().and_then(|()| w.show()).map_err(|e| e.to_string()).map(|()| true)
+}
+
+/// Παράθυρο ενός παραστατικού.
+fn open_document(shared: &Shared, company: i64, mark: &str) -> Result<(), String> {
+    let state = &mut *shared.borrow_mut();
+    state.forget_closed();
+    let key = (company, mark.to_string());
+    if raise(&state.documents, &key)? {
+        return Ok(());
+    }
+    let d = db::document(&state.conn, company, mark)?;
+    let w = DocWindow::new().map_err(|e| e.to_string())?;
+    let own = state.companies.iter().find(|c| c.id == company).map(|c| c.vat.as_str()).unwrap_or_default();
+    if d.xml.is_empty() {
+        w.set_heading(format!("MARK {mark}").into());
+        w.set_problem(NO_XML.into());
+    } else {
+        let mut p = document::paper(&d.xml, &d.cls_json, own, |vat| db::party_name(&state.conn, vat))?;
+        p.cls_mark = d.cls_mark.as_str().into();
+        p.cls_origin = if d.cls_mark == mark {
+            "ενσωματωμένος στο παραστατικό"
+        } else if d.cls_mark.is_empty() && d.kind == "expense" && p.cls.row_count() > 0 {
+            "Από την πύλη myDATA, χωρίς ΜΑΡΚ"
+        } else {
+            ""
+        }
+        .into();
+        w.set_heading([type_name(&p.code), p.number.to_string(), p.date.to_string()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ").into());
+        w.set_paper(p);
+    }
+    let (status, tone) = status(&d.status);
+    w.set_state(status.into());
+    w.set_state_tone(tone);
+    w.set_income(d.kind == "income");
+    w.set_nodes(model(document::tree(&d.xml)));
+    w.set_xml(document::pretty(&d.xml).into());
+    w.set_cls_xml(document::pretty(&d.cls_xml).into());
+
+    let (weak, mark) = (w.as_weak(), mark.to_string());
+    w.on_save(move |classification| {
+        let (name, text) = if classification { (format!("{mark}-χαρακτηρισμός.xml"), d.cls_xml.clone()) } else { (format!("{mark}.xml"), d.xml.clone()) };
+        let weak = weak.clone();
+        std::thread::spawn(move || {
+            let Some(path) = rfd::FileDialog::new().set_title("Αποθήκευση XML").set_file_name(name).add_filter("XML", &["xml"]).save_file() else { return };
+            let message = match std::fs::write(&path, text) {
+                Ok(()) => format!("Αποθηκεύτηκε: {}", path.display()),
+                Err(e) => format!("Δεν αποθηκεύτηκε: {e}"),
+            };
+            let _ = weak.upgrade_in_event_loop(move |w| w.set_status(message.into()));
+        });
+    });
+    let (weak, st) = (w.as_weak(), Rc::downgrade(shared));
+    w.on_open_party(move |vat| {
+        let opened = st.upgrade().map_or(Ok(()), |st| open_party(&st, company, &vat));
+        if let (Err(e), Some(w)) = (opened, weak.upgrade()) {
+            w.set_status(e.into());
+        }
+    });
+    w.show().map_err(|e| e.to_string())?;
+    state.documents.push((key, w));
+    Ok(())
+}
+
+/// Όλα τα παραστατικά ενός ΑΦΜ με την εταιρεία: έσοδα και έξοδα, με το βιβλίο στη θέση της επωνυμίας.
+fn party_rows(conn: &Connection, company: &Company, vat: &str) -> Result<[Vec<BookRow>; 2], String> {
+    let rows = |kind, book: &str| -> Result<Vec<BookRow>, String> {
+        let mut rows = signed(db::book(conn, company, kind, NaiveDate::default(), Local::now().date_naive() + Months::new(1200))?);
+        rows.retain(|r| r.vat_no == vat);
+        rows.iter_mut().for_each(|r| r.party = book.into());
+        Ok(rows)
+    };
+    Ok([rows(Kind::Income, "Έσοδα")?, rows(Kind::Expense, "Έξοδα")?])
+}
+
+/// Καρτέλα συναλλασσομένου.
+fn open_party(shared: &Shared, company: i64, vat: &str) -> Result<(), String> {
+    let state = &mut *shared.borrow_mut();
+    state.forget_closed();
+    let key = (company, vat.to_string());
+    if raise(&state.parties, &key)? {
+        return Ok(());
+    }
+    let owner = state.companies.iter().find(|c| c.id == company).ok_or("Διάλεξε εταιρεία.")?;
+    let books = party_rows(&state.conn, owner, vat)?;
+    let w = PartyWindow::new().map_err(|e| e.to_string())?;
+    keep_layout(w.global());
+    w.set_name(db::party_name(&state.conn, vat).into());
+    w.set_vat(vat.into());
+    w.set_company(owner.name.as_str().into());
+    w.set_customer(!books[0].is_empty());
+    w.set_supplier(!books[1].is_empty());
+    let mut rows = books.concat();
+    sort_rows(&mut rows, 0, true);
+    // Η διεύθυνση από το νεότερο παραστατικό που τη γράφει· συνήθως το πρώτο ή καμία.
+    let address = rows.iter().take(10).find_map(|r| {
+        let d = db::document(&state.conn, company, &r.mark).ok()?;
+        let p = document::paper(&d.xml, "", vat, |_| String::new()).ok()?;
+        [p.issuer, p.receiver].into_iter().find(|p| p.own && !p.address.is_empty()).map(|p| p.address.replace('\n', " · "))
+    });
+    w.set_address(address.unwrap_or_default().into());
+    let mut years: Vec<i32> = rows.iter().map(|r| r.date.year()).collect();
+    years.dedup();
+    w.set_years(model(std::iter::once("Όλα τα έτη".into()).chain(years.iter().map(|y| y.to_string().into())).collect()));
+
+    let shown = Rc::new(RefCell::new(vec![]));
+    let (weak, s) = (w.as_weak(), shown.clone());
+    w.on_changed(move || {
+        let w = weak.unwrap();
+        // Θέση 0: όλα τα έτη.
+        let year = usize::try_from(w.get_year() - 1).ok().and_then(|i| years.get(i));
+        let mut rows: Vec<BookRow> = rows.iter().filter(|r| year.is_none_or(|y| r.date.year() == *y)).cloned().collect();
+        sort_rows(&mut rows, w.get_sort_column(), w.get_sort_descending());
+        let sums = |book: &str| {
+            let rows: Vec<BookRow> = rows.iter().filter(|r| r.party == book).cloned().collect();
+            Totals { label: format!("{} {}", rows.len(), if rows.len() == 1 { "παραστατικό" } else { "παραστατικά" }).into(), ..table(&rows).1 }
+        };
+        w.set_income(sums("Έσοδα"));
+        w.set_expense(sums("Έξοδα"));
+        w.set_selected(-1);
+        w.set_rows(table(&rows).0);
+        *s.borrow_mut() = rows;
+    });
+    w.invoke_changed();
+    let (weak, st) = (w.as_weak(), Rc::downgrade(shared));
+    w.on_open_document(move |i| {
+        let (Some(st), Some(mark)) = (st.upgrade(), shown.borrow().get(i as usize).map(|r: &BookRow| r.mark.clone())) else { return };
+        if let (Err(e), Some(w)) = (open_document(&st, company, &mark), weak.upgrade()) {
+            w.set_failed(true);
+            w.set_status(e.into());
+        }
+    });
+    let weak = w.as_weak();
+    w.on_save(move || {
+        let w = weak.unwrap();
+        let year = w.get_years().row_data(w.get_year().max(0) as usize).unwrap_or_default();
+        let who = if w.get_name().is_empty() { w.get_vat() } else { w.get_name() };
+        let doc = pdf::party(&w, &year, &Local::now().format("%d/%m/%Y %H:%M").to_string());
+        let weak = w.as_weak();
+        save_pdf("Αποθήκευση καρτέλας", format!("Καρτέλα {who} - {year}"), doc, move |text, failed| {
+            let _ = weak.upgrade_in_event_loop(move |w| {
+                w.set_failed(failed);
+                w.set_status(text.into());
+            });
+        });
+    });
+    w.show().map_err(|e| e.to_string())?;
+    state.parties.push((key, w));
+    Ok(())
+}
+
+/// Τα παραστατικά μιας γραμμής του Συνοπτικού βιβλίου, με τα ίδια σύνολα.
+fn open_period(ui: &AppWindow, shared: &Shared, view: &View, period: i32, income: bool) -> Result<(), String> {
+    let mut state = shared.borrow_mut();
+    state.forget_closed();
+    let company = state.company(ui).cloned().ok_or("Διάλεξε εταιρεία.")?;
+    let kind = if income { Kind::Income } else { Kind::Expense };
+    let (year, quarterly) = (view.years[ui.get_book_year().max(0) as usize], ui.get_book_quarterly());
+    let (from, to) = reports::vat_bounds(year, quarterly, period as u32 + 1);
+    let stock = db::stock_in_yearly(&state.conn)?;
+    let docs = db::report_docs(&state.conn, company.id, kind, from, to, false)?;
+    let net: std::collections::HashMap<_, _> = docs
+        .iter()
+        .filter(|d| !d.informational() && reports::counts(kind, &d.status, ui.get_book_unclassified()))
+        .map(|d| (d.mark.as_str(), d.book_net(stock)))
+        .collect();
+    let mut rows = signed(db::book(&state.conn, &company, kind, from, to)?);
+    rows.retain_mut(|r| net.get(r.mark.as_str()).map(|v| r.net = *v).is_some());
+    sort_rows(&mut rows, 0, true);
+
+    let label = if quarterly { QUARTERS[period as usize] } else { MONTHS[period as usize] };
+    let heading = format!("{} {label} {year} · {}", if income { "Έσοδα" } else { "Έξοδα" }, company.name);
+    open_list(ui, shared, &mut state, company.id, heading, income, rows, Parts::None)
+}
+
+/// Τα παραστατικά ενός κελιού της Συμφωνίας Φ2. `row` −1 = σύνολο στήλης, `col` −1 = καθαρή αξία.
+fn open_agreement(ui: &AppWindow, shared: &Shared, view: &View, income: bool, row: i32, col: i32) -> Result<(), String> {
+    let mut state = shared.borrow_mut();
+    state.forget_closed();
+    let company = state.company(ui).cloned().ok_or("Διάλεξε εταιρεία.")?;
+    let kind = if income { Kind::Income } else { Kind::Expense };
+    let m = view.agreement.get(!income as usize).ok_or("Διάλεξε περίοδο.")?;
+    let e3 = usize::try_from(row).ok().and_then(|i| m.rows.get(i)).map(|r| r.0.as_str());
+    let col = usize::try_from(col).ok().and_then(|i| m.cols.get(i)).copied();
+    let parts = m.parts(e3, col);
+    let bases = !m.columns(col).0.is_empty();
+    let (year, n) = (view.years[ui.get_vat_year().max(0) as usize], ui.get_vat_period().max(0) as u32 + 1);
+    let (from, to) = reports::vat_bounds(year, company.quarterly, n);
+    let mut rows = signed(db::book(&state.conn, &company, kind, from, to)?);
+    rows.retain_mut(|r| {
+        let Some(part) = parts.get(&r.mark) else { return false };
+        r.part = *part;
+        let whole = (part.1 - r.vat).abs() < 0.015 && (!bases || (part.0 - r.net).abs() < 0.015);
+        r.status = if whole { "whole" } else { "partial" }.into();
+        true
+    });
+    sort_rows(&mut rows, 0, true);
+    let account = match e3 {
+        Some("") => "χωρίς Ε3".to_string(),
+        Some(e) => e.to_string(),
+        None => "όλοι οι λογαριασμοί".to_string(),
+    };
+    let what = match col {
+        None => "Καθαρή αξία".to_string(),
+        Some(c) => [column_code(c), column_name(c)].join(" ").trim().to_string(),
+    };
+    let period = if company.quarterly { QUARTERS[n as usize - 1] } else { MONTHS[n as usize - 1] };
+    let heading = format!("{what} · {account} · {period} {year} · {}", company.name);
+    let cell = m.cell(e3, col);
+    open_list(ui, shared, &mut state, company.id, heading, income, rows, Parts::Cell(cell.0, cell.1))
+}
+
+/// Τα παραστατικά ενός λογαριασμού της Ανάλυσης Ε3.
+fn open_account(ui: &AppWindow, shared: &Shared, view: &View, account: i32) -> Result<(), String> {
+    let mut state = shared.borrow_mut();
+    state.forget_closed();
+    let company = state.company(ui).cloned().ok_or("Διάλεξε εταιρεία.")?;
+    let a = usize::try_from(account).ok().and_then(|i| view.accounts.get(i)).ok_or("Διάλεξε λογαριασμό.")?;
+    let (kind, year) = (if a.income { Kind::Income } else { Kind::Expense }, view.e3.year);
+    let docs = year_docs(&state, company.id, kind, year)?;
+    let parts: std::collections::HashMap<_, _> =
+        docs.iter().filter(|d| reports::counts(kind, &d.status, false)).filter_map(|d| Some((d.mark.as_str(), d.account(&a.kind, &a.category)?))).collect();
+    let (from, to) = (reports::vat_bounds(year, false, 1).0, reports::vat_bounds(year, false, 12).1);
+    let mut rows = signed(db::book(&state.conn, &company, kind, from, to)?);
+    rows.retain_mut(|r| {
+        let Some(part) = parts.get(r.mark.as_str()) else { return false };
+        r.part.0 = *part;
+        // Όλη η καθαρή αξία ή η μικτή, όταν ο ΦΠΑ μπαίνει στο Ε3.
+        let whole = (part - r.net).abs() < 0.015 || (part - r.net - r.vat).abs() < 0.015;
+        r.status = if whole { "whole" } else { "partial" }.into();
+        true
+    });
+    sort_rows(&mut rows, 0, true);
+    let name = names::find(names::CLS_TYPES, &a.kind).unwrap_or("Χωρίς τύπο Ε3");
+    let heading = format!("{} · {name} · {} · {year} · {}", if a.kind.is_empty() { "—" } else { &a.kind }, a.category, company.name);
+    let (income, amount) = (a.income, a.amount);
+    open_list(ui, shared, &mut state, company.id, heading, income, rows, Parts::Account(amount))
+}
+
+/// Ανάλυση Ε3 σε PDF, στο αρχείο που διαλέγει ο χρήστης.
+fn save_e3(ui: &AppWindow, state: &State, view: &View) -> Result<(), String> {
+    let company = state.company(ui).ok_or("Διάλεξε εταιρεία.")?;
+    let doc = e3::pdf(&view.e3, company, &Local::now().format("%d/%m/%Y %H:%M").to_string());
+    let weak = ui.as_weak();
+    save_pdf("Αποθήκευση Ανάλυσης Ε3", format!("Ε3 {} - {}", view.e3.year, company.name), doc, move |text, failed| {
+        let _ = weak.upgrade_in_event_loop(move |ui| say(&ui, &text, failed));
+    });
+    Ok(())
+}
+
+/// Το έντυπο Φ2 ή η Συμφωνία Φ2 της περιόδου σε PDF, όποιο φαίνεται.
+fn save_f2(ui: &AppWindow, state: &State, view: &View) -> Result<(), String> {
+    let company = state.company(ui).ok_or("Διάλεξε εταιρεία.")?;
+    let (year, period) = (view.years[ui.get_vat_year().max(0) as usize], ui.get_vat_periods().row_data(ui.get_vat_period().max(0) as usize).unwrap_or_default());
+    let (period, now) = (format!("{} {year}", period.trim_end_matches('.')), Local::now().format("%d/%m/%Y %H:%M").to_string());
+    let (what, doc) = if ui.get_vat_tab() == 1 {
+        ("Συμφωνία Φ2", pdf::agreement(ui, &format!("{} · ΑΦΜ {}", company.name, company.vat), &period, &now))
+    } else {
+        // Με λάθος ποσό το έντυπο δείχνει την αυτόματη τιμή· να μη βγει έτσι στο χαρτί.
+        typed_amount(&ui.get_vat_credit()).and(typed_amount(&ui.get_vat_debit()))?;
+        ("Φ2", pdf::f2(ui, &now))
+    };
+    let weak = ui.as_weak();
+    save_pdf("Αποθήκευση σε PDF", format!("{what} {period} - {}", company.name), doc, move |text, failed| {
+        let _ = weak.upgrade_in_event_loop(move |ui| say(&ui, &text, failed));
+    });
+    Ok(())
+}
+
+/// Ρωτά πού και γράφει το PDF στο παρασκήνιο. `tell`: πού γράφτηκε ή γιατί όχι.
+fn save_pdf(title: &'static str, name: String, doc: pdf::Doc, tell: impl Fn(String, bool) + Send + 'static) {
+    let name: String = name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '-' } else { c }).collect();
+    std::thread::spawn(move || {
+        let Some(path) = rfd::FileDialog::new().set_title(title).set_file_name(format!("{name}.pdf")).add_filter("PDF", &["pdf"]).save_file() else { return };
+        match doc.finish().and_then(|b| std::fs::write(&path, b).map_err(|e| format!("Το PDF δεν αποθηκεύτηκε: {e}"))) {
+            Ok(()) => tell(format!("Αποθηκεύτηκε: {}", path.display()), false),
+            Err(e) => tell(e, true),
+        }
+    });
+}
+
+/// Σύνολα των στηλών συμμετοχής μιας λίστας: κελί της Συμφωνίας Φ2 (αξία, ΦΠΑ) ή λογαριασμός Ε3.
+enum Parts {
+    None,
+    Cell(f64, f64),
+    Account(f64),
+}
+
+/// Παράθυρο με λίστα παραστατικών.
+#[allow(clippy::too_many_arguments)]
+fn open_list(ui: &AppWindow, shared: &Shared, state: &mut State, company: i64, heading: String, income: bool, rows: Vec<BookRow>, parts: Parts) -> Result<(), String> {
+    let w = ListWindow::new().map_err(|e| e.to_string())?;
+    keep_layout(w.global());
+    w.set_heading(heading.into());
+    w.set_income(income);
+    let (mode, net, vat) = match parts {
+        Parts::None => (0, 0.0, 0.0),
+        Parts::Cell(net, vat) => (1, net, vat),
+        Parts::Account(amount) => (2, amount, 0.0),
+    };
+    w.set_parts(mode);
+    let show = move |w: &ListWindow, rows: &[BookRow]| {
+        let (table, mut totals) = table(rows);
+        (totals.part, totals.part_vat) = (money(net).into(), money(vat).into());
+        w.set_rows(table);
+        w.set_totals(totals);
+    };
+    show(&w, &rows);
+    let rows = Rc::new(RefCell::new(rows));
+    let (weak, r) = (w.as_weak(), rows.clone());
+    w.on_sorted(move || {
+        let (w, mut rows) = (weak.unwrap(), r.borrow_mut());
+        w.set_selected(-1);
+        sort_rows(&mut rows, w.get_sort_column(), w.get_sort_descending());
+        show(&w, &rows);
+    });
+    // Weak: το State κρατά το παράθυρο, όχι και το αντίστροφο.
+    let (st, id) = (Rc::downgrade(shared), company);
+    let main = ui.as_weak();
+    w.on_open_document(move |i| {
+        let (Some(st), Some(mark)) = (st.upgrade(), rows.borrow().get(i as usize).map(|r| r.mark.clone())) else { return };
+        let opened = open_document(&st, id, &mark);
+        if let (Err(e), Some(ui)) = (opened, main.upgrade()) {
+            say(&ui, &e, true);
+        }
+    });
+    let (st, main) = (Rc::downgrade(shared), ui.as_weak());
+    w.on_open_party(move |vat| {
+        let opened = st.upgrade().map_or(Ok(()), |st| open_party(&st, id, &vat));
+        if let (Err(e), Some(ui)) = (opened, main.upgrade()) {
+            say(&ui, &e, true);
+        }
+    });
+    w.show().map_err(|e| e.to_string())?;
+    state.lists.push(w);
+    Ok(())
+}
+
+/// Τα κλειδιά είναι κρυπτογραφημένα: πριν από ανάκτηση ή αλλαγή εταιρείας ζητά τον κωδικό της βάσης (ή ορίζει
+/// πρώτο χρήστη) και συνεχίζει μετά με την ενέργεια `then`.
+fn unlocked(ui: &AppWindow, state: &State, then: i32) -> bool {
+    if state.vault.is_some() {
+        return true;
+    }
+    match db::auth_record(&state.conn) {
+        Ok(rec) => {
+            ui.set_login_user(rec.as_ref().map(|r| r.user.clone()).unwrap_or_default().into());
+            ui.set_login_password("".into());
+            ui.set_login_remember(false);
+            ui.set_form_error("".into());
+            ui.set_after_login(then);
+            ui.set_dialog(if rec.is_some() { UNLOCK } else { CREATE_USER });
+        }
+        Err(e) => say(ui, &e, true),
+    }
+    false
+}
+
+/// Ξεκλείδωμα χωρίς κωδικό, αν ο χρήστης το έχει επιλέξει για αυτή τη βάση.
+fn recall(state: &mut State) {
+    state.vault = db::auth_record(&state.conn).ok().flatten().and_then(|rec| Vault::recall(&rec));
+    state.remembered = state.vault.is_some();
+}
+
+fn login(state: &mut State, create: bool, user: &str, password: &str) -> Result<(), String> {
+    let vault = if create {
+        if user.is_empty() || password.chars().count() < 8 {
+            return Err("Δώσε όνομα χρήστη και κωδικό με τουλάχιστον 8 χαρακτήρες.".into());
+        }
+        db::create_auth(&mut state.conn, user, password)?
+    } else {
+        Vault::unlock(&db::auth_record(&state.conn)?.ok_or("Η βάση δεν έχει χρήστη.")?, user, password)?
+    };
+    state.vault = Some(vault);
+    Ok(())
+}
+
+/// Έλεγχος και αποθήκευση της φόρμας εταιρείας (id 0 = νέα)· επιστρέφει το id.
+fn save_company(state: &State, id: i64, form: &CompanyForm) -> Result<i64, String> {
+    let vault = state.vault.as_ref().ok_or("Η βάση είναι κλειδωμένη.")?;
+    let old = state.companies.iter().find(|o| o.id == id);
+    let key = match form.key.trim() {
+        "" => old.map(|o| o.key.clone()).unwrap_or_default(),
+        key => vault.enc(key),
+    };
+    let user_id = form.user_id.trim();
+    let c = Company { id, name: form.name.trim().into(), vat: form.vat.trim().into(), user_id: vault.enc(user_id), key, prod: form.prod, quarterly: form.quarterly };
+    if c.name.is_empty() || user_id.is_empty() || c.key.is_empty() {
+        return Err("Συμπλήρωσε επωνυμία, myDATA User ID και Subscription Key.".into());
+    }
+    if c.vat.len() != 9 || !c.vat.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Το ΑΦΜ πρέπει να έχει 9 ψηφία.".into());
+    }
+    db::save_company(&state.conn, &c)
+}
+
+/// Έτοιμα διαστήματα της φόρμας: για την αρχική λήψη μετρά μόνο το «Από».
+fn preset(today: NaiveDate, past: bool, i: i32) -> (NaiveDate, NaiveDate) {
+    let months = [1, 3, 6, 12, 12].get(i as usize).copied().unwrap_or(12);
+    let month = today.with_day(1).expect("1η του μήνα");
+    let start = month - Months::new(month.month0() % months); // αρχή μήνα, τριμήνου, εξαμήνου, έτους
+    let start = start - Months::new(if !past { 0 } else if i == 4 { 24 } else { months });
+    (start, start + Months::new(months) - chrono::Days::new(1))
+}
+
+/// Ό,τι ξέρει η βάση για τις ανακτήσεις της εταιρείας.
+fn fill_fetch(w: &FetchWindow, conn: &Connection, company: i64) -> Result<(), String> {
+    let greek = |d: NaiveDate| d.format("%d/%m/%Y").to_string();
+    let (mut ready, mut any, mut start) = (true, false, None);
+    for kind in [Kind::Income, Kind::Expense] {
+        let marks = db::marks(conn, company, kind)?;
+        let (last, top) = db::last_fetch(conn, company, kind)?;
+        let field = |label: &str, value: String| Field { label: label.into(), value: if value.is_empty() { "—".into() } else { value.into() } };
+        let fields = model(vec![
+            field("Τελευταία λήψη", last),
+            field("Βιβλίο από", marks.start.map(greek).unwrap_or_default()),
+            field("Έλεγχος ως MARK", if marks.ready() { marks.transmitted.min(marks.received).to_string() } else { String::new() }),
+            field("Τελευταίο MARK", top.map(|m| m.to_string()).unwrap_or_default()),
+        ]);
+        if kind == Kind::Income { w.set_income(fields) } else { w.set_expense(fields) }
+        ready &= marks.ready();
+        any |= top.is_some();
+        start = start.or(marks.start);
+    }
+    w.set_ready(ready);
+    w.set_has_documents(any);
+    if let Some(start) = start {
+        w.set_since(greek(start).into());
+    }
+    Ok(())
+}
+
+/// Η φόρμα ανάκτησης της εταιρείας του παραθύρου. Όσο τρέχει ανάκτηση, δείχνει εκείνη.
+fn open_fetch(ui: &AppWindow, shared: &Shared, state: &mut State, company: &Company) -> Result<(), String> {
+    let show = |w: &FetchWindow| w.hide().and_then(|()| w.show()).map_err(|e| e.to_string());
+    if let Some((id, w)) = &state.fetching {
+        if w.get_busy() || (*id == company.id && w.window().is_visible()) {
+            return show(w);
+        }
+        let _ = w.hide();
+    }
+    let w = FetchWindow::new().map_err(|e| e.to_string())?;
+    wire_calendar(w.global());
+    let greek = |d: NaiveDate| SharedString::from(d.format("%d/%m/%Y").to_string());
+    let today = Local::now().date_naive();
+    w.set_company(company.name.as_str().into());
+    w.set_today(greek(today));
+    w.set_since(greek(preset(today, false, 3).0));
+    let (from, to) = preset(today, true, 3);
+    w.set_from(greek(from));
+    w.set_to(greek(to));
+    fill_fetch(&w, &state.conn, company.id)?;
+
+    let weak = w.as_weak();
+    w.on_preset(move |i| {
+        let w = weak.unwrap();
+        let (from, to) = preset(Local::now().date_naive(), w.get_past(), i);
+        if w.get_past() {
+            w.set_from(greek(from));
+            w.set_to(greek(to));
+        } else {
+            w.set_since(greek(from));
+        }
+    });
+
+    let (weak, main, st, id) = (w.as_weak(), ui.as_weak(), shared.clone(), company.id);
+    w.on_run(move || {
+        let w = weak.unwrap();
+        if w.get_busy() {
+            return;
+        }
+        let today = Local::now().date_naive();
+        let job = if w.get_past() {
+            parse_date(&w.get_from()).zip(parse_date(&w.get_to())).filter(|(a, z)| a <= z).map(|(a, z)| Job::Period(a, z)).ok_or(BAD_DATES)
+        } else if w.get_ready() {
+            Ok(Job::New)
+        } else {
+            parse_date(&w.get_since()).filter(|d| *d <= today).map(Job::First).ok_or("Δώσε έγκυρη ημερομηνία (ηη/μμ/εεεε), έως και σήμερα.")
+        };
+        let st = st.borrow();
+        let started = job.map_err(String::from).and_then(|job| {
+            let company = st.companies.iter().find(|c| c.id == id).ok_or("Η εταιρεία δεν υπάρχει πια στη βάση.")?;
+            // Αν έκλεισε το παράθυρο που άνοιξε τη φόρμα, συνεχίζει με όποιο είναι ανοιχτό.
+            let ui = main.upgrade().filter(|u| u.window().is_visible()).or_else(|| st.windows.iter().find(|u| u.window().is_visible()).map(|u| u.clone_strong()));
+            fetch(&ui.ok_or("Άνοιξε πρώτα το κύριο παράθυρο.")?, &w, &st, company.clone(), job, today)
+        });
+        if let Err(e) = started {
+            w.set_failed(true);
+            w.set_status(e.into());
+        }
+    });
+    w.show().map_err(|e| e.to_string())?;
+    state.fetching = Some((company.id, w));
+    Ok(())
+}
+
+/// Ανάκτηση στο παρασκήνιο: παραστατικά → βάση → οθόνη, και μετά οι επωνυμίες που λείπουν.
+fn fetch(ui: &AppWindow, form: &FetchWindow, state: &State, company: Company, job: Job, today: NaiveDate) -> Result<(), String> {
+    let vault = state.vault.as_ref().ok_or("Η βάση είναι κλειδωμένη. Άνοιξε ξανά την ανάκτηση από το μενού.")?;
+    let (user_id, key) = (vault.dec(&company.user_id)?, vault.dec(&company.key)?);
+    if user_id.is_empty() || key.is_empty() || company.vat.is_empty() {
+        return Err("Η εταιρεία δεν έχει ΑΦΜ ή δικά της κλειδιά myDATA: συμπλήρωσέ τα στην «Επεξεργασία εταιρείας».".into());
+    }
+    state.windows.iter().for_each(|w| w.set_busy(true)); // μία ανάκτηση τη φορά
+    form.set_busy(true);
+    form.set_failed(false);
+    form.set_status("Σύνδεση με το myDATA…".into());
+    let (weak, form) = (ui.as_weak(), form.as_weak());
+    std::thread::spawn(move || {
+        let tell = |message: String, failed: bool, reload: bool, done: bool| {
+            let form = form.clone();
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                say(&ui, &message, failed); // και εδώ: η φόρμα μπορεί να έκλεισε
+                if let Some(form) = form.upgrade() {
+                    form.set_failed(failed);
+                    form.set_status(message.into());
+                }
+                if done {
+                    ui.invoke_finished();
+                } else if reload {
+                    ui.invoke_reload();
+                }
+            });
+        };
+        let run = || -> Result<String, String> {
+            let client = mydata::Client::new(&user_id, &key, company.prod);
+            let mut pages = 0;
+            let get = |endpoint, params: &[(&str, String)]| {
+                pages += 1;
+                tell(format!("{}: λήψη από το myDATA (σελίδα {pages})…", company.name), false, false, false);
+                client.get(endpoint, params)
+            };
+            let mut conn = db::open()?;
+            let done = retrieve::run(&mut conn, &company, job, today, get)?;
+
+            let missing = db::nameless(&conn, &company)?;
+            if !missing.is_empty() {
+                tell(format!("Αναζήτηση {} επωνυμιών στο VIES…", missing.len()), false, true, false);
+                db::save_names(&mut conn, &mydata::vies_names(&missing))?;
+            }
+            Ok(format!("{}: {}", company.name, summary(job, &done)))
+        };
+        match run() {
+            Ok(message) => tell(message, false, true, true),
+            Err(e) => tell(e, true, false, true),
+        }
+    });
+    Ok(())
+}
+
+fn summary(job: Job, done: &db::Stored) -> String {
+    let (income, expense) = (done.income, done.expense);
+    let mut text = match job {
+        Job::New if income + expense == 0 => "δεν υπάρχουν νέα παραστατικά.".to_string(),
+        Job::New => format!("{income} νέα έσοδα και {expense} νέα έξοδα."),
+        Job::First(from) if income + expense == 0 => format!("κανένα παραστατικό από {} ως σήμερα.", from.format("%d/%m/%Y")),
+        Job::First(from) => format!("{income} έσοδα και {expense} έξοδα από {} ως σήμερα. Από εδώ και πέρα έρχονται μόνο τα νέα.", from.format("%d/%m/%Y")),
+        Job::Period(from, to) => format!("{income} έσοδα και {expense} έξοδα για {} – {}.", from.format("%d/%m/%Y"), to.format("%d/%m/%Y")),
+    };
+    if done.late > 0 {
+        text += &format!(" Εκπρόθεσμα αχαρακτήριστα: {}.", done.late);
+    }
+    if done.portal_failed {
+        text += " Οι χαρακτηρισμοί της πύλης δεν ήρθαν· ξαναπάρε τους με «Παλαιότερη περίοδος».";
+    }
+    text
+}
+
+/// Νέο κύριο παράθυρο. `like`: ξεκινά με την εταιρεία και την οθόνη ενός ανοιχτού.
+/// Πλάτη στηλών και ύψος προεπισκόπησης, σε αρχείο δίπλα στη βάση: η ίδια η βάση είναι κοινή με το mydata-classifier.
+fn layout() -> serde_json::Value {
+    let text = std::fs::read_to_string(db::data_dir().join(LAYOUT)).unwrap_or_default();
+    serde_json::from_str(&text).ok().filter(serde_json::Value::is_object).unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// Τα αποθηκευμένα πλάτη, αν στέκουν. Η στήλη 1 (τύπος) και η 3 (επωνυμία) έχουν 0 όσο είναι αυτόματες.
+fn saved_columns(layout: &serde_json::Value, count: usize) -> Option<Vec<f32>> {
+    let widths: Vec<f32> = layout["columns"].as_array()?.iter().map(|v| v.as_f64().map(|v| v as f32)).collect::<Option<_>>()?;
+    let fine = |(i, w): (usize, &f32)| (40.0..=3000.0).contains(w) || (*w == 0.0 && (i == 1 || i == 3));
+    (widths.len() == count && widths.iter().enumerate().all(fine)).then_some(widths)
+}
+
+const LAYOUT: &str = "desktop-layout.json";
+
+fn keep_layout(col: Col) {
+    let saved = layout();
+    if let Some(widths) = saved_columns(&saved, col.get_w().row_count()) {
+        col.set_w(model(widths));
+    }
+    if let Some(h) = saved["preview"].as_f64().filter(|h| (120.0..=3000.0).contains(h)) {
+        col.set_preview(h as f32);
+    }
+    // Αν δεν γραφτεί, απλώς δεν θα το θυμάται: δεν αξίζει μήνυμα σε κάθε σύρσιμο.
+    let write = |key: &str, value: serde_json::Value| {
+        let mut all = layout();
+        all[key] = value;
+        let _ = std::fs::write(db::data_dir().join(LAYOUT), all.to_string());
+    };
+    col.on_columns_set(move |w| write("columns", w.iter().collect::<Vec<f32>>().into()));
+    col.on_preview_set(move |h| write("preview", h.into()));
+}
+
+fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, slint::PlatformError> {
+    let ui = AppWindow::new()?;
+    keep_layout(ui.global());
+    wire_calendar(ui.global());
+    let view = Rc::new(RefCell::new(View::default()));
+    let today = Local::now().date_naive();
+    ui.set_from(format!("01/01/{}", today.year()).into());
+    ui.set_to(today.format("%d/%m/%Y").to_string().into());
+    draw_f2(&ui);
+    if let Some(like) = like {
+        ui.set_from(like.get_from());
+        ui.set_to(like.get_to());
+        ui.set_page(like.get_page());
+        ui.set_busy(like.get_busy());
+        let st = state.borrow();
+        fill_companies(&ui, &st, st.company(like).map_or(0, |c| c.id));
+    }
+
+    let (weak, st, v) = (ui.as_weak(), state.clone(), view.clone());
+    ui.on_reload(move || {
+        let ui = weak.unwrap();
+        if ui.get_no_database() {
+            return;
+        }
+        if let Err(e) = reload(&ui, &st.borrow(), &mut v.borrow_mut()) {
+            say(&ui, &e, true);
+        }
+    });
+
+    let weak = ui.as_weak();
+    ui.on_company_changed(move || {
+        let ui = weak.unwrap();
+        if !ui.get_busy() {
+            say(&ui, "", false);
+        }
+        ui.invoke_reload();
+    });
+
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_finished(move || {
+        {
+            let st = st.borrow();
+            st.windows.iter().for_each(|w| w.set_busy(false));
+            if let Some((company, w)) = &st.fetching {
+                w.set_busy(false);
+                if let Err(e) = fill_fetch(w, &st.conn, *company) {
+                    w.set_status(e.into());
+                }
+            }
+        }
+        reload_all(&st);
+        let _ = weak.upgrade().map(|ui| ui.window().request_redraw());
+    });
+
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_new_window(move || {
+        let ui = weak.unwrap();
+        st.borrow_mut().forget_closed();
+        if let Err(e) = open_window(&st, Some(&ui)) {
+            say(&ui, &e.to_string(), true);
+        }
+    });
+
+    let (weak, st, v) = (ui.as_weak(), state.clone(), view.clone());
+    ui.on_select(move |i| {
+        let (ui, st, v) = (weak.unwrap(), st.borrow(), v.borrow());
+        let Some(row) = v.shown.get(i as usize) else { return };
+        let own = st.companies.iter().find(|c| c.id == v.company).map(|c| c.vat.as_str()).unwrap_or_default();
+        let paper = db::document(&st.conn, v.company, &row.mark).and_then(|d| {
+            if d.xml.is_empty() { Err(format!("MARK {} · {NO_XML}", row.mark)) } else { document::paper(&d.xml, &d.cls_json, own, |vat| db::party_name(&st.conn, vat)) }
+        });
+        ui.set_paper_problem(paper.as_ref().err().cloned().unwrap_or_default().into());
+        ui.set_paper(paper.unwrap_or_default());
+    });
+
+    let (weak, st, v) = (ui.as_weak(), state.clone(), view.clone());
+    ui.on_open_document(move |i| {
+        let (ui, v) = (weak.unwrap(), v.borrow());
+        let Some(row) = v.shown.get(i as usize) else { return };
+        if let Err(e) = open_document(&st, v.company, &row.mark) {
+            say(&ui, &e, true);
+        }
+    });
+
+    let (weak, st, v) = (ui.as_weak(), state.clone(), view.clone());
+    ui.on_open_party(move |vat| {
+        if let Err(e) = open_party(&st, v.borrow().company, &vat) {
+            say(&weak.unwrap(), &e, true);
+        }
+    });
+
+    let (weak, st, v) = (ui.as_weak(), state.clone(), view.clone());
+    ui.on_open_agreement(move |income, row, col| {
+        let ui = weak.unwrap();
+        if let Err(e) = open_agreement(&ui, &st, &v.borrow(), income, row, col) {
+            say(&ui, &e, true);
+        }
+    });
+
+    let (weak, st, v) = (ui.as_weak(), state.clone(), view.clone());
+    ui.on_open_account(move |account| {
+        let ui = weak.unwrap();
+        if let Err(e) = open_account(&ui, &st, &v.borrow(), account) {
+            say(&ui, &e, true);
+        }
+    });
+
+    let (weak, st, v) = (ui.as_weak(), state.clone(), view.clone());
+    ui.on_save_e3(move || {
+        let ui = weak.unwrap();
+        if let Err(e) = save_e3(&ui, &st.borrow(), &v.borrow()) {
+            say(&ui, &e, true);
+        }
+    });
+
+    let (weak, st, v) = (ui.as_weak(), state.clone(), view.clone());
+    ui.on_save_f2(move || {
+        let ui = weak.unwrap();
+        if let Err(e) = save_f2(&ui, &st.borrow(), &v.borrow()) {
+            say(&ui, &e, true);
+        }
+    });
+
+    let (weak, st, v) = (ui.as_weak(), state.clone(), view);
+    ui.on_open_period(move |period, income| {
+        let ui = weak.unwrap();
+        if let Err(e) = open_period(&ui, &st, &v.borrow(), period, income) {
+            say(&ui, &e, true);
+        }
+    });
+
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_fetch(move || {
+        let (ui, shared) = (weak.unwrap(), &st);
+        let mut st = st.borrow_mut();
+        if let Some(company) = st.company(&ui).cloned()
+            && unlocked(&ui, &st, FETCH)
+            && let Err(e) = open_fetch(&ui, shared, &mut st, &company)
+        {
+            say(&ui, &e, true);
+        }
+    });
+
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_open_dialog(move |mode| {
+        let (ui, st) = (weak.unwrap(), st.borrow());
+        if !unlocked(&ui, &st, mode) {
+            return;
+        }
+        let current = st.company(&ui).filter(|_| mode == EDIT).cloned();
+        let c = current.unwrap_or(Company { prod: true, ..Default::default() });
+        let user_id = st.vault.as_ref().map(|v| v.dec(&c.user_id)).unwrap_or(Ok(String::new()));
+        ui.set_form_error(user_id.as_ref().err().cloned().unwrap_or_default().into());
+        ui.set_form(CompanyForm {
+            name: c.name.into(),
+            vat: c.vat.into(),
+            user_id: user_id.unwrap_or_default().into(),
+            key: "".into(),
+            prod: c.prod,
+            quarterly: c.quarterly,
+        });
+        ui.set_dialog(mode);
+    });
+
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_login(move || {
+        let ui = weak.unwrap();
+        let done = login(&mut st.borrow_mut(), ui.get_dialog() == CREATE_USER, ui.get_login_user().trim(), &ui.get_login_password());
+        match done {
+            Ok(()) => {
+                ui.set_login_password("".into());
+                ui.set_dialog(0);
+                if ui.get_login_remember() {
+                    let kept = {
+                        let mut st = st.borrow_mut();
+                        let kept = db::auth_record(&st.conn).and_then(|rec| match (&st.vault, rec) {
+                            (Some(v), Some(rec)) => v.remember(&rec),
+                            _ => Err("Η βάση είναι κλειδωμένη.".into()),
+                        });
+                        st.remembered = kept.is_ok();
+                        st.windows.iter().for_each(|w| w.set_remembered(st.remembered));
+                        kept
+                    };
+                    if let Err(e) = kept {
+                        say(&ui, &e, true);
+                    }
+                }
+                match ui.get_after_login() {
+                    FETCH => ui.invoke_fetch(),
+                    mode => ui.invoke_open_dialog(mode),
+                }
+            }
+            Err(e) => ui.set_form_error(e.into()),
+        }
+    });
+
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_forget_password(move || {
+        let ui = weak.unwrap();
+        let mut st = st.borrow_mut();
+        match db::auth_record(&st.conn).and_then(|rec| rec.map_or(Ok(()), |rec| auth::forget(&rec))) {
+            Ok(()) => {
+                (st.vault, st.remembered) = (None, false);
+                st.windows.iter().for_each(|w| w.set_remembered(false));
+                say(&ui, "Ο κωδικός δεν είναι πια αποθηκευμένος. Θα ζητηθεί στην επόμενη ανάκτηση.", false);
+            }
+            Err(e) => say(&ui, &e, true),
+        }
+    });
+
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_save_company(move || {
+        let ui = weak.unwrap();
+        let saved = (|| {
+            let mut st = st.borrow_mut();
+            let id = if ui.get_dialog() == EDIT { st.company(&ui).map_or(0, |c| c.id) } else { 0 };
+            let id = save_company(&st, id, &ui.get_form())?;
+            reload_companies(&mut st)?;
+            fill_companies(&ui, &st, id);
+            Ok::<_, String>(())
+        })();
+        match saved {
+            Ok(()) => {
+                ui.set_form(CompanyForm::default()); // το κλειδί δεν μένει στην οθόνη
+                ui.set_dialog(0);
+                reload_all(&st);
+            }
+            Err(e) => ui.set_form_error(e.into()),
+        }
+    });
+
+    // Το παράθυρο επιλογής αρχείου σε δικό του νήμα: δεν παγώνει την εφαρμογή.
+    let weak = ui.as_weak();
+    ui.on_choose_database(move || {
+        let weak = weak.clone();
+        std::thread::spawn(move || {
+            let dialog = rfd::FileDialog::new().set_title("Άνοιγμα βάσης ή αντιγράφου ασφαλείας του mydata-classifier").add_filter("Βάση mydata-classifier", &["db"]);
+            if let Some(path) = dialog.pick_file() {
+                let _ = weak.upgrade_in_event_loop(move |ui| ui.invoke_open_database(path.to_string_lossy().as_ref().into()));
+            }
+        });
+    });
+
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_vacuum(move || {
+        let ui = weak.unwrap();
+        let mb = |bytes: u64| format!("{:.1} MB", bytes as f64 / 1048576.0).replace('.', ",");
+        match db::vacuum(&st.borrow().conn) {
+            Ok((before, after)) => say(&ui, &format!("Η βάση συμπιέστηκε: {} → {}.", mb(before), mb(after)), false),
+            Err(e) => say(&ui, &format!("Η συμπίεση δεν έγινε ({e}). Δοκίμασε ξανά σε λίγο."), true),
+        }
+    });
+
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_open_database(move |path| {
+        let ui = weak.unwrap();
+        if ui.get_busy() {
+            return say(&ui, "Περίμενε να τελειώσει η ανάκτηση και ξαναδοκίμασε.", true);
+        }
+        let opened = (|| {
+            let mut st = st.borrow_mut();
+            db::import(std::path::Path::new(path.as_str()), &mut st.conn)?;
+            recall(&mut st); // άλλη βάση, άλλος χρήστης
+            // Τα παράθυρα παραστατικών έδειχναν την προηγούμενη βάση.
+            st.documents.iter().for_each(|(_, w)| drop(w.hide()));
+            st.lists.iter().for_each(|w| drop(w.hide()));
+            if let Some((_, w)) = st.fetching.take() {
+                let _ = w.hide();
+            }
+            for w in &st.windows {
+                w.set_no_database(false);
+                w.set_selected(-1);
+                w.set_company(-1);
+            }
+            reload_companies(&mut st)
+        })();
+        match opened {
+            Ok(()) => {
+                reload_all(&st);
+                say(&ui, "Η βάση άνοιξε σε αντίγραφο· το αρχικό αρχείο δεν αλλάζει.", false);
+            }
+            Err(e) => say(&ui, &e, true),
+        }
+    });
+
+    ui.show()?;
+    state.borrow_mut().windows.push(ui.clone_strong());
+    if like.is_some() {
+        ui.invoke_reload();
+    }
+    Ok(ui)
+}
+
+fn main() -> Result<(), slint::PlatformError> {
+    // Βάση που δεν ανοίγει (π.χ. παλιό σχήμα): η εφαρμογή ανοίγει άδεια, ώστε να μπορείς να ανοίξεις άλλη.
+    let (conn, problem) = match db::open_squeezed() {
+        Ok(conn) => (conn, None),
+        Err(e) => (Connection::open_in_memory().expect("SQLite"), Some(e)),
+    };
+    let state = Rc::new(RefCell::new(State { conn, companies: vec![], vault: None, remembered: false, windows: vec![], lists: vec![], documents: vec![], parties: vec![], fetching: None }));
+    recall(&mut state.borrow_mut());
+    let ui = open_window(&state, None)?;
+    let problem = problem.or_else(|| reload_companies(&mut state.borrow_mut()).err());
+    match problem {
+        Some(e) => {
+            ui.set_no_database(true);
+            ui.set_page(4);
+            say(&ui, &e, true);
+        }
+        None => ui.invoke_reload(),
+    }
+    // Προαιρετικό όρισμα: mydata-desktop.exe <βάση.db>
+    if let Some(path) = std::env::args().nth(1) {
+        ui.invoke_open_database(path.into());
+    }
+    drop(ui);
+    slint::run_event_loop() // έως ότου κλείσει το τελευταίο παράθυρο
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar() {
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let days = month_days(day("2026-02-10")); // η 1/2/2026 είναι Κυριακή
+        assert_eq!((days.len(), days[0].date.as_str(), days[6].date.as_str()), (42, "26/01/2026", "01/02/2026"));
+        assert!(!days[5].inside && days[6].inside && days.iter().filter(|d| d.inside).count() == 28);
+        assert_eq!(step(day("2024-01-31"), 1, 0), day("2024-02-29"));
+        assert_eq!(step(day("2026-03-01"), 0, -1), day("2026-02-28"));
+        assert_eq!(step(day("2020-01-05"), 0, -7), day("2020-01-05"));
+    }
+
+    #[test]
+    fn layout_file() {
+        let read = |s: &str| saved_columns(&serde_json::from_str(s).unwrap(), 4);
+        assert_eq!(read(r#"{"columns":[82,0,120.5,0]}"#), Some(vec![82.0, 0.0, 120.5, 0.0]));
+        for bad in [r#"{"columns":[82,0,120]}"#, r#"{"columns":[0,0,120,0]}"#, r#"{"columns":[82,-5,120,0]}"#, r#"{"columns":["82",0,120,0]}"#, "{}"] {
+            assert_eq!(read(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn presets() {
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let today = day("2026-08-31");
+        assert_eq!([0, 1, 2, 3].map(|i| preset(today, false, i).0), ["2026-08-01", "2026-07-01", "2026-07-01", "2026-01-01"].map(day));
+        let past = [("2026-07-01", "2026-07-31"), ("2026-04-01", "2026-06-30"), ("2026-01-01", "2026-06-30"), ("2025-01-01", "2025-12-31"), ("2024-01-01", "2024-12-31")];
+        assert_eq!([0, 1, 2, 3, 4].map(|i| preset(today, true, i)), past.map(|(a, z)| (day(a), day(z))));
+    }
+
+    #[test]
+    fn party_card() {
+        let conn = db::memory();
+        let id = db::save_company(&conn, &Company { name: "Δ".into(), vat: "999758350".into(), ..Default::default() }).unwrap();
+        for (mark, kind, code, vat) in [("1", "income", "1.1", "A"), ("2", "expense", "1.1", "A"), ("3", "expense", "5.1", "A"), ("4", "expense", "1.1", "B")] {
+            conn.execute(
+                "INSERT INTO documents (company_id, mark, kind, invoice_type, counterparty_vat, issue_date, total_net, status) VALUES (?, ?, ?, ?, ?, '2024-05-01', 10, 'confirmed')",
+                rusqlite::params![id, mark, kind, code, vat],
+            )
+            .unwrap();
+        }
+        let company = db::companies(&conn).unwrap().remove(0);
+        let shown = party_rows(&conn, &company, "A").unwrap().map(|b| b.iter().map(|r| (r.mark.clone(), r.net)).collect::<Vec<_>>());
+        // Το πιστωτικό αφαιρείται, το ξένο ΑΦΜ μένει έξω.
+        assert_eq!(shown, [vec![("1".into(), 10.0)], vec![("2".into(), 10.0), ("3".into(), -10.0)]]);
+    }
+
+    #[test]
+    fn formats() {
+        assert_eq!(money(1234567.5), "1.234.567,50");
+        assert_eq!((money(-0.004), money(-999.999)), ("0,00".into(), "-1.000,00".into()));
+        assert_eq!(fold("Προμηθευτής ΆΛΦΑ"), "προμηθευτησ αλφα");
+        assert_eq!(parse_date("5/1/2026"), NaiveDate::from_ymd_opt(2026, 1, 5));
+        assert!(parse_date("05/01/26").is_none() && parse_date("31/02/2026").is_none());
+        assert_eq!((number("0", "7"), number("Α", "7")), ("7".into(), "Α / 7".into()));
+        assert!(type_name("1.1").contains("Τιμ.Πώλησης") && type_name("99") == "99");
+    }
+
+    #[test]
+    fn typed_amounts() {
+        assert_eq!((typed_amount(" "), typed_amount("1.234,56"), typed_amount("12.5")), (Ok(None), Ok(Some(1234.56)), Ok(Some(12.5))));
+        assert!(typed_amount("-1").is_err() && typed_amount("α").is_err());
+    }
+}
+
+#[cfg(test)]
+mod form_tests {
+    use super::*;
+
+    /// Κάθε κωδικός που υπολογίζεται έχει κελί στο έντυπο, αλλιώς το ποσό θα χανόταν σιωπηλά.
+    #[test]
+    fn every_code_has_a_cell() {
+        let (codes, _) = reports::f2(std::iter::empty(), std::iter::empty(), 0.0, 0.0);
+        for code in codes.keys().filter(|k| k.parse::<u32>().is_ok()) {
+            assert!(f2_form::CELLS.iter().any(|(c, _)| c == code), "κωδικός {code}");
+        }
+        assert_eq!(f2_form::PERIODS.len(), 12 + 4 + 2 + 1);
+    }
+}

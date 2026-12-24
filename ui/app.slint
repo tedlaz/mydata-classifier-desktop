@@ -1,0 +1,385 @@
+import { Button, ComboBox, LineEdit, Palette, ScrollView, Spinner, Switch } from "std-widgets.slint";
+import { Col, DocTable, Field, FieldList, Row, Tone, Totals } from "common.slint";
+import { Agreement, Area, E3Line, E3Page, E3Result, Figure, Mark, Stroke, VatPage, YearPage, YearRow } from "reports.slint";
+import { DocWindow, ListWindow, Node, PartyWindow } from "windows.slint";
+import { Paper } from "paper.slint";
+import { Preview } from "preview.slint";
+import { FetchWindow } from "fetch.slint";
+import { Calendar, DateField, Day } from "date.slint";
+export { DocWindow, ListWindow, PartyWindow, FetchWindow, Calendar, Col }
+
+export struct CompanyForm { name: string, vat: string, user-id: string, key: string, prod: bool, quarterly: bool }
+
+component FormRow inherits VerticalLayout {
+    in property <string> label;
+    spacing: 4px;
+    Text { text: root.label; }
+    @children
+}
+
+component MenuItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <int> tone;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 34px;
+    border-radius: 4px;
+    border-width: keys.has-focus ? 2px : 0px;
+    border-color: Palette.foreground;
+    background: root.active ? Tone.ink(root.tone) : touch.has-hover && root.enabled ? Palette.control-background : transparent;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checked: root.active;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    if root.tone > 0: Rectangle { x: 10px; width: 9px; height: 9px; border-radius: 4.5px; background: root.active ? Tone.on-ink : Tone.ink(root.tone); }
+    Text { x: 28px; width: parent.width - 36px; height: 100%; vertical-alignment: center; overflow: elide; text: root.text; color: root.active ? Tone.on-ink : Palette.foreground; }
+}
+
+component MenuTitle inherits Text { height: 26px; vertical-alignment: bottom; font-size: 12px; font-weight: 600; opacity: 0.7; }
+
+export component AppWindow inherits Window {
+    title: root.titles[root.page] + (root.company >= 0 ? " — " + root.companies[root.company] : "") + " — myDATA";
+    icon: @image-url("icon.png");
+    preferred-width: 1280px;
+    preferred-height: 780px;
+    min-width: 1060px;
+    min-height: 560px;
+    background: Palette.background;
+
+    // 0 έσοδα, 1 έξοδα, 2 συνοπτικό βιβλίο, 3 Φ2, 4 εταιρείες και βάση
+    in-out property <int> page;
+    property <[string]> titles: ["Βιβλίο εσόδων", "Βιβλίο εξόδων", "Συνοπτικό βιβλίο", "Δήλωση ΦΠΑ (Φ2)", "Εταιρεία και βάση"];
+    property <[int]> tones: [1, 2, 4, 3, 0];
+    in property <[string]> companies;
+    in-out property <int> company: -1;
+    in-out property <string> from;
+    in-out property <string> to;
+    in-out property <string> search;
+    in property <int> income-count;
+    in property <int> expense-count;
+    in property <[Row]> rows;
+    in property <Totals> totals;
+    in-out property <int> selected: -1;
+    in-out property <int> sort-column: 0;
+    in-out property <bool> sort-descending: true;
+    in property <Paper> paper;
+    in property <string> paper-problem;
+    in-out property <string> status;
+    in-out property <bool> failed;
+    in-out property <bool> busy;
+
+    in property <[string]> years;
+    in-out property <int> book-year;
+    in-out property <bool> book-quarterly;
+    in-out property <bool> book-unclassified;
+    in property <int> book-unclassified-count;
+    in property <[Figure]> book-figures;
+    in property <[Figure]> book-profit;
+    in property <string> book-assets;
+    in property <string> book-profit-note;
+    in property <[YearRow]> book-rows;
+    in property <[YearRow]> book-totals;
+    in-out property <int> book-tab;
+    in property <E3Page> e3;
+
+    in-out property <int> vat-year;
+    in property <[string]> vat-periods;
+    in-out property <int> vat-period;
+    in-out property <string> vat-credit;
+    in-out property <string> vat-debit;
+    in property <string> vat-auto-credit;
+    in property <string> vat-auto-debit;
+    in property <Area> vat-size;
+    in property <[Area]> vat-fills;
+    in property <[Stroke]> vat-lines;
+    in property <[Area]> vat-signs;
+    in property <[Mark]> vat-printed;
+    in property <[Mark]> vat-values;
+    in property <Area> vat-notes-area;
+    in property <[string]> vat-notes;
+    in-out property <int> vat-tab;
+    in property <string> vat-range;
+    in property <Agreement> vat-income;
+    in property <Agreement> vat-expense;
+
+    in property <[Field]> info;
+
+    // 0 = κλειστή, 1 = νέα εταιρεία, 2 = επεξεργασία, 3 = ξεκλείδωμα, 4 = πρώτος χρήστης
+    in-out property <int> dialog;
+    in-out property <CompanyForm> form;
+    in-out property <string> form-error;
+    in-out property <string> login-user;
+    in-out property <string> login-password;
+    in-out property <bool> login-remember;
+    // Ο κωδικός της βάσης είναι αποθηκευμένος σε αυτόν τον υπολογιστή.
+    in property <bool> remembered;
+    in-out property <int> after-login;
+    in-out property <bool> no-database;
+
+    callback reload();
+    callback forget-password();
+    callback company-changed();
+    callback new-window();
+    callback select(int);
+    callback open-document(int);
+    callback open-party(string);
+    callback open-period(int, bool);
+    callback open-account(int);
+    callback save-e3();
+    callback save-f2();
+    // έσοδα;, γραμμή (−1 σύνολο), στήλη (−1 καθαρή αξία)
+    callback open-agreement(bool, int, int);
+    callback fetch();
+    callback finished();
+    callback open-dialog(int);
+    callback save-company();
+    callback login();
+    callback choose-database();
+    callback vacuum();
+    callback open-database(string);
+
+    function go(page: int) {
+        if (root.page != page) { root.selected = -1; }
+        root.page = page;
+        root.reload();
+    }
+
+    HorizontalLayout {
+        Rectangle {
+            width: 210px;
+            background: Palette.alternate-background;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+                Text { text: "myDATA"; font-size: 20px; font-weight: 700; }
+                Rectangle { height: 4px; }
+                ComboBox {
+                    accessible-label: "Εταιρεία";
+                    enabled: root.companies.length > 0;
+                    model: root.companies;
+                    current-index <=> root.company;
+                    selected => { root.company-changed(); }
+                }
+                MenuTitle { text: "Βιβλία"; }
+                MenuItem { text: "Βιβλίο εσόδων"; active: root.page == 0; tone: 1; clicked => { root.go(0); } }
+                MenuItem { text: "Βιβλίο εξόδων"; active: root.page == 1; tone: 2; clicked => { root.go(1); } }
+                MenuTitle { text: "Αναλύσεις"; }
+                MenuItem { text: "Συνοπτικό βιβλίο"; active: root.page == 2; tone: 4; clicked => { root.go(2); } }
+                MenuItem { text: "Δήλωση ΦΠΑ (Φ2)"; active: root.page == 3; tone: 3; clicked => { root.go(3); } }
+                MenuTitle { text: "Ρυθμίσεις"; }
+                MenuItem { text: "Εταιρεία και βάση"; active: root.page == 4; clicked => { root.go(4); } }
+                Rectangle { vertical-stretch: 1; }
+                MenuItem { text: "Ανάκτηση παραστατικών"; enabled: root.company >= 0; clicked => { root.fetch(); } }
+                MenuItem { text: "Νέο παράθυρο"; enabled: !root.no-database; clicked => { root.new-window(); } }
+            }
+        }
+        Rectangle { width: 1px; background: Palette.border; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            padding: 12px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 10px;
+                Rectangle { width: 5px; border-radius: 2px; background: Tone.ink(root.tones[root.page]); }
+                Text { horizontal-stretch: 1; text: root.titles[root.page]; font-size: 20px; font-weight: 600; }
+            }
+
+            if root.page <= 1: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit { horizontal-stretch: 1; accessible-label: "Αναζήτηση"; placeholder-text: "Αναζήτηση: επωνυμία, ΑΦΜ, αριθμός, τύπος, MARK"; text <=> root.search; edited => { root.reload(); } }
+                    Text { text: "Από"; vertical-alignment: center; horizontal-stretch: 0; }
+                    DateField { label: "Από"; text <=> root.from; edited => { root.reload(); } }
+                    Text { text: "Έως"; vertical-alignment: center; horizontal-stretch: 0; }
+                    DateField { label: "Έως"; text <=> root.to; edited => { root.reload(); } }
+                }
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    table := DocTable {
+                        preferred-height: 160px;
+                        vertical-stretch: 1;
+                        rows: root.rows;
+                        totals: root.totals;
+                        income: root.page == 0;
+                        selected <=> root.selected;
+                        sort-column <=> root.sort-column;
+                        sort-descending <=> root.sort-descending;
+                        sorted => { root.reload(); }
+                        picked(i) => { root.select(i); }
+                        opened(i) => { root.open-document(i); }
+                        open-party(vat) => { root.open-party(vat); }
+                        empty-text: root.companies.length == 0 ? "Άνοιξε μια βάση ή αντίγραφο ασφαλείας του mydata-classifier από το «Εταιρεία και βάση»."
+                            : root.search != "" ? "Κανένα παραστατικό δεν ταιριάζει στην αναζήτηση."
+                            : "Δεν υπάρχουν αποθηκευμένα παραστατικά για το διάστημα. Πάτησε «Ανάκτηση παραστατικών» στο μενού αριστερά.";
+                    }
+                    if root.selected >= 0: VerticalLayout {
+                        vertical-stretch: 0;
+                        // Σύρσιμο πάνω-κάτω: ύψος της προεπισκόπησης.
+                        Rectangle {
+                            height: 12px;
+                            Rectangle { width: 56px; height: 4px; border-radius: 2px; background: split.has-hover || split.pressed ? Tone.ink(6) : Palette.border; }
+                            split := TouchArea {
+                                mouse-cursor: row-resize;
+                                pointer-event(e) => { if (e.kind == PointerEventKind.up) { Col.preview-set(Col.preview); } }
+                                moved => { Col.preview = clamp(preview.height + self.pressed-y - self.mouse-y, 120px, preview.height + table.height - 160px); }
+                            }
+                        }
+                        preview := Preview {
+                            preferred-height: Col.preview;
+                            max-height: Col.preview;
+                            paper: root.paper;
+                            problem: root.paper-problem;
+                            doc: root.rows[root.selected];
+                            income: root.page == 0;
+                            open => { root.open-document(root.selected); }
+                            link-failed => { root.failed = true; root.status = "Δεν άνοιξε ο browser: " + root.paper.url; }
+                            open-party(vat) => { root.open-party(vat); }
+                        }
+                    }
+                }
+            }
+            if root.page == 2: YearPage {
+                vertical-stretch: 1;
+                years: root.years;
+                year <=> root.book-year;
+                quarterly <=> root.book-quarterly;
+                unclassified <=> root.book-unclassified;
+                unclassified-count: root.book-unclassified-count;
+                figures: root.book-figures;
+                profit: root.book-profit;
+                assets: root.book-assets;
+                profit-note: root.book-profit-note;
+                rows: root.book-rows;
+                totals: root.book-totals;
+                tab <=> root.book-tab;
+                e3: root.e3;
+                account-opened(i) => { root.open-account(i); }
+                save => { root.save-e3(); }
+                changed => { root.reload(); }
+                opened(period, income) => { root.open-period(period, income); }
+            }
+            if root.page == 3: VatPage {
+                vertical-stretch: 1;
+                years: root.years;
+                year <=> root.vat-year;
+                periods: root.vat-periods;
+                period <=> root.vat-period;
+                credit <=> root.vat-credit;
+                debit <=> root.vat-debit;
+                auto-credit: root.vat-auto-credit;
+                auto-debit: root.vat-auto-debit;
+                size: root.vat-size;
+                fills: root.vat-fills;
+                lines: root.vat-lines;
+                signs: root.vat-signs;
+                printed: root.vat-printed;
+                values: root.vat-values;
+                notes-area: root.vat-notes-area;
+                notes: root.vat-notes;
+                tab <=> root.vat-tab;
+                range: root.vat-range;
+                income: root.vat-income;
+                expense: root.vat-expense;
+                opened(income, row, col) => { root.open-agreement(income, row, col); }
+                save => { root.save-f2(); }
+                changed => { root.reload(); }
+                // Οι χειροκίνητες τιμές αφορούν μία περίοδο.
+                moved => { root.vat-credit = ""; root.vat-debit = ""; root.reload(); }
+            }
+            if root.page == 4: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 14px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Button { text: "Επεξεργασία εταιρείας"; enabled: root.company >= 0; clicked => { root.open-dialog(2); } }
+                    Button { text: "Νέα εταιρεία"; enabled: !root.no-database; clicked => { root.open-dialog(1); } }
+                    Button { text: "Άνοιγμα βάσης…"; enabled: !root.busy; clicked => { root.choose-database(); } }
+                    Button { text: "Συμπίεση βάσης"; enabled: !root.busy && !root.no-database; clicked => { root.vacuum(); } }
+                    if root.remembered: Button { text: "Διαγραφή αποθηκευμένου κωδικού"; enabled: !root.busy; clicked => { root.forget-password(); } }
+                }
+                FieldList { fields: root.info; }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            HorizontalLayout {
+                height: 20px;
+                spacing: 8px;
+                if root.busy: Spinner { width: 18px; height: 18px; indeterminate: true; }
+                Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; vertical-alignment: center; overflow: elide; text: root.status; color: root.failed ? (Palette.color-scheme == ColorScheme.dark ? #ff99a4 : #b3261e) : Palette.foreground; accessible-role: text; }
+            }
+        }
+    }
+
+    if root.dialog != 0: Rectangle {
+        background: #00000080;
+        TouchArea { }
+        FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.dialog = 0; return accept; }
+                reject
+            }
+            Rectangle {
+                width: 460px;
+                height: box.preferred-height;
+                background: Palette.background;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Palette.border;
+                box := VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+                    Text { font-size: 18px; font-weight: 600; text: root.dialog == 1 ? "Νέα εταιρεία" : root.dialog == 2 ? "Επεξεργασία εταιρείας" : root.dialog == 3 ? "Ξεκλείδωμα κλειδιών" : "Χρήστης της βάσης"; }
+                    if root.dialog <= 2: FormRow {
+                        label: "Επωνυμία";
+                        LineEdit { text <=> root.form.name; accessible-label: "Επωνυμία"; init => { self.focus(); } }
+                    }
+                    if root.dialog <= 2: FormRow { label: "ΑΦΜ"; LineEdit { text <=> root.form.vat; accessible-label: "ΑΦΜ"; } }
+                    if root.dialog <= 2: FormRow { label: "myDATA User ID (aade-user-id)"; LineEdit { text <=> root.form.user-id; accessible-label: "myDATA User ID"; } }
+                    if root.dialog <= 2: FormRow {
+                        label: "Subscription Key";
+                        LineEdit { text <=> root.form.key; input-type: password; accessible-label: "Subscription Key"; placeholder-text: root.dialog == 2 ? "Κενό = μένει το αποθηκευμένο" : ""; }
+                    }
+                    if root.dialog <= 2: Switch { text: "Παραγωγικό περιβάλλον (κλειστό = δοκιμαστικό)"; checked <=> root.form.prod; }
+                    if root.dialog <= 2: Switch { text: "Τριμηνιαίες δηλώσεις ΦΠΑ (κλειστό = μηνιαίες)"; checked <=> root.form.quarterly; }
+                    if root.dialog >= 3: Text {
+                        wrap: word-wrap;
+                        text: root.dialog == 3 ? "Τα κλειδιά myDATA της βάσης είναι κρυπτογραφημένα. Δώσε τον κωδικό με τον οποίο μπαίνεις στο mydata-classifier."
+                            : "Ο κωδικός κρυπτογραφεί τα κλειδιά myDATA. Με τα ίδια στοιχεία θα μπαίνεις και από το mydata-classifier. Αν τον ξεχάσεις, τα κλειδιά δεν ανακτώνται.";
+                    }
+                    if root.dialog >= 3: FormRow { label: "Όνομα χρήστη"; LineEdit { text <=> root.login-user; accessible-label: "Όνομα χρήστη"; init => { if (root.dialog == 4) { self.focus(); } } } }
+                    if root.dialog >= 3: FormRow { label: "Κωδικός"; LineEdit { text <=> root.login-password; input-type: password; accessible-label: "Κωδικός"; accepted => { root.login(); } init => { if (root.dialog == 3) { self.focus(); } } } }
+                    if root.dialog >= 3: Switch { text: "Να μη ζητείται ξανά σε αυτόν τον υπολογιστή"; checked <=> root.login-remember; }
+                    if root.dialog >= 3 && root.login-remember: Text {
+                        wrap: word-wrap;
+                        font-size: 12px;
+                        opacity: 0.75;
+                        text: "Όποιος χρησιμοποιεί τον λογαριασμό σου στα Windows θα μπορεί να κάνει ανάκτηση χωρίς κωδικό.";
+                    }
+                    if root.form-error != "": Text { wrap: word-wrap; text: root.form-error; color: Palette.color-scheme == ColorScheme.dark ? #ff99a4 : #b3261e; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { text: "Άκυρο"; clicked => { root.dialog = 0; } }
+                        if root.dialog <= 2: Button { text: "Αποθήκευση"; primary: true; enabled: !root.busy; clicked => { root.save-company(); } }
+                        if root.dialog >= 3: Button { text: root.dialog == 3 ? "Ξεκλείδωμα" : "Δημιουργία"; primary: true; clicked => { root.login(); } }
+                    }
+                }
+            }
+        }
+    }
+}

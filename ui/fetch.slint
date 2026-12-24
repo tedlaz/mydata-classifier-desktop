@@ -1,0 +1,106 @@
+import { Button, Palette, Spinner } from "std-widgets.slint";
+import { Card, Field, FieldList, Tone } from "common.slint";
+import { DateField } from "date.slint";
+
+// Ανάκτηση παραστατικών: αρχική λήψη ή νέα από το τελευταίο MARK, και παλαιότερη περίοδος.
+export component FetchWindow inherits Window {
+    in property <string> company;
+    in property <[Field]> income;
+    in property <[Field]> expense;
+    // Έχει γίνει αρχική λήψη: η προεπιλογή γίνεται «από το τελευταίο MARK».
+    in property <bool> ready;
+    // Σε άδειο βιβλίο χωρίς αρχική λήψη δεν υπάρχουν «παλαιότερες» περίοδοι.
+    in property <bool> has-documents;
+    in-out property <bool> past;
+    in-out property <string> since;
+    in-out property <string> from;
+    in-out property <string> to;
+    in property <string> today;
+    in property <string> status;
+    in property <bool> failed;
+    in property <bool> busy;
+    callback run();
+    callback preset(int);
+
+    title: "Ανάκτηση παραστατικών — " + root.company;
+    icon: @image-url("icon.png");
+    preferred-width: 760px;
+    preferred-height: 560px;
+    min-width: 680px;
+    min-height: 520px;
+    background: Palette.background;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        Text { text: "Ανάκτηση παραστατικών"; font-size: 20px; font-weight: 600; }
+        Text { text: root.company; opacity: 0.7; overflow: elide; }
+        HorizontalLayout {
+            spacing: 12px;
+            for book[i] in [{ name: "Έσοδα", fields: root.income }, { name: "Έξοδα", fields: root.expense }]: Card {
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                Rectangle { x: 0px; width: 4px; background: Tone.ink(i + 1); }
+                VerticalLayout {
+                    padding: 12px;
+                    padding-left: 16px;
+                    spacing: 6px;
+                    alignment: start;
+                    Text { text: book.name; font-weight: 700; color: Tone.ink(i + 1); }
+                    FieldList { label-width: 120px; fields: book.fields; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Button { text: root.ready ? "Νέα παραστατικά" : "Αρχική λήψη"; primary: !root.past; enabled: !root.busy; clicked => { root.past = false; } }
+            Button { text: "Παλαιότερη περίοδος"; primary: root.past; enabled: !root.busy && (root.ready || root.has-documents); clicked => { root.past = true; } }
+        }
+        Card {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                alignment: start;
+                Text {
+                    wrap: word-wrap;
+                    text: root.past ? "Παραστατικά με ημερομηνία έκδοσης στο διάστημα. Δεν επηρεάζει τη λήψη των νέων."
+                        : root.ready ? "Έρχεται ό,τι ανέβηκε στο myDATA μετά το τελευταίο MARK, όποια κι αν είναι η ημερομηνία έκδοσής του: νέα παραστατικά, χαρακτηρισμοί και ακυρώσεις."
+                        : "Διάλεξε από ποια ημερομηνία έκδοσης θα ξεκινά το βιβλίο. Έρχονται όλα τα παραστατικά ως σήμερα· μετά θα έρχονται μόνο τα νέα, με βάση το MARK.";
+                }
+                if root.past || !root.ready: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Text { text: "Από"; vertical-alignment: center; }
+                    if !root.past: DateField { label: "Από"; enabled: !root.busy; text <=> root.since; accepted => { root.run(); } }
+                    if root.past: DateField { label: "Από"; enabled: !root.busy; text <=> root.from; accepted => { root.run(); } }
+                    Text { text: "Έως"; vertical-alignment: center; }
+                    if root.past: DateField { label: "Έως"; enabled: !root.busy; text <=> root.to; accepted => { root.run(); } }
+                    if !root.past: Text { text: "σήμερα, " + root.today; font-weight: 600; vertical-alignment: center; }
+                }
+                if root.past || !root.ready: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for name[i] in root.past ? ["Προηγ. μήνας", "Προηγ. τρίμηνο", "Προηγ. εξάμηνο", "Πέρσι", "Πρόπερσι"] : ["Μήνας", "Τρίμηνο", "Εξάμηνο", "Έτος"]:
+                        Button { text: name; enabled: !root.busy; clicked => { root.preset(i); } }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        text: root.past ? "Ανάκτηση περιόδου" : root.ready ? "Λήψη νέων παραστατικών" : "Αρχική λήψη έως σήμερα";
+                        primary: true;
+                        enabled: !root.busy;
+                        clicked => { root.run(); }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            min-height: 20px;
+            spacing: 8px;
+            if root.busy: Spinner { width: 18px; height: 18px; indeterminate: true; }
+            Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; wrap: word-wrap; text: root.status; color: root.failed ? Tone.ink(8) : Palette.foreground; accessible-role: text; }
+        }
+    }
+}
