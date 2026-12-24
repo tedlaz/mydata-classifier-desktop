@@ -56,8 +56,16 @@ pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("MYDATA_DATA_DIR") {
         return dir.into(); // ίδια μεταβλητή με το mydata-classifier
     }
-    let base = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("HOME")).unwrap_or_default();
-    PathBuf::from(base).join("myDATA Desktop")
+    let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let home = || env("HOME").unwrap_or_default();
+    let base = if cfg!(windows) {
+        env("LOCALAPPDATA").unwrap_or_default()
+    } else if cfg!(target_os = "macos") {
+        home().join("Library/Application Support")
+    } else {
+        env("XDG_DATA_HOME").unwrap_or_else(|| home().join(".local/share"))
+    };
+    base.join("myDATA Desktop")
 }
 
 fn db_path() -> PathBuf {

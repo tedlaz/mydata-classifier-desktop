@@ -1,6 +1,8 @@
-//! PDF χωρίς browser: σελίδες από ορθογώνια και κείμενο, με τις γραμματοσειρές των Windows ενσωματωμένες (krilla).
+//! PDF χωρίς browser: σελίδες από ορθογώνια και κείμενο, με τις γραμματοσειρές του συστήματος ενσωματωμένες (krilla).
 //! Μονάδα το pt, αρχή πάνω αριστερά.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use krilla::color::rgb;
@@ -37,14 +39,50 @@ pub const SANS: usize = 0;
 pub const BOLD: usize = 1;
 const ARIAL: usize = 2;
 const COURIER: usize = 6;
-const FILES: [&str; 9] = ["segoeui", "segoeuib", "arial", "arialbd", "ariali", "arialbi", "cour", "courbd", "seguisym"];
+/// Κατά προτίμηση, πεζά: Windows, macOS, Linux (οι Liberation έχουν τα μέτρα των Arial και Courier New).
+const FILES: [&[&str]; 9] = [
+    &["segoeui.ttf", "arial.ttf", "liberationsans-regular.ttf", "dejavusans.ttf", "notosans-regular.ttf"],
+    &["segoeuib.ttf", "arial bold.ttf", "arialbd.ttf", "liberationsans-bold.ttf", "dejavusans-bold.ttf", "notosans-bold.ttf"],
+    &["arial.ttf", "liberationsans-regular.ttf", "dejavusans.ttf", "notosans-regular.ttf"],
+    &["arialbd.ttf", "arial bold.ttf", "liberationsans-bold.ttf", "dejavusans-bold.ttf", "notosans-bold.ttf"],
+    &["ariali.ttf", "arial italic.ttf", "liberationsans-italic.ttf", "dejavusans-oblique.ttf", "notosans-italic.ttf"],
+    &["arialbi.ttf", "arial bold italic.ttf", "liberationsans-bolditalic.ttf", "dejavusans-boldoblique.ttf", "notosans-bolditalic.ttf"],
+    &["cour.ttf", "courier new.ttf", "liberationmono-regular.ttf", "dejavusansmono.ttf", "notosansmono-regular.ttf"],
+    &["courbd.ttf", "courier new bold.ttf", "liberationmono-bold.ttf", "dejavusansmono-bold.ttf", "notosansmono-bold.ttf"],
+    &["seguisym.ttf", "arial unicode.ttf", "dejavusans.ttf"],
+];
+
+/// Όλα τα αρχεία γραμματοσειρών του συστήματος: όνομα με πεζά → θέση.
+fn installed() -> HashMap<String, PathBuf> {
+    let env = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let mut dirs: Vec<PathBuf> = if cfg!(windows) {
+        vec![env("WINDIR").unwrap_or_else(|| r"C:\Windows".into()).join("Fonts")]
+    } else if cfg!(target_os = "macos") {
+        vec!["/System/Library/Fonts".into(), "/Library/Fonts".into(), env("HOME").unwrap_or_default().join("Library/Fonts")]
+    } else {
+        vec!["/usr/share/fonts".into(), "/usr/local/share/fonts".into(), env("HOME").unwrap_or_default().join(".local/share/fonts")]
+    };
+    let mut files = HashMap::new();
+    while let Some(dir) = dirs.pop() {
+        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            // file_type: δεν ακολουθεί συνδέσμους, άρα ούτε κύκλους φακέλων.
+            if f.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(f.path());
+            } else {
+                files.insert(f.file_name().to_string_lossy().to_lowercase(), f.path());
+            }
+        }
+    }
+    files
+}
 
 /// Όσες λείπουν αντικαθίστανται από την πρώτη που βρέθηκε. Κενό: καμία.
 fn fonts() -> &'static [Vec<u8>] {
     static FONTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     FONTS.get_or_init(|| {
-        let dir = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into())).join("Fonts");
-        let found = FILES.map(|f| std::fs::read(dir.join(format!("{f}.ttf"))).ok().filter(|b| skrifa::FontRef::new(b).is_ok()));
+        let files = installed();
+        let read = |name: &&str| std::fs::read(files.get(*name)?).ok().filter(|b| skrifa::FontRef::new(b).is_ok());
+        let found = FILES.map(|names| names.iter().find_map(read));
         let Some(first) = found.iter().flatten().next().cloned() else { return vec![] };
         found.into_iter().map(|f| f.unwrap_or_else(|| first.clone())).collect()
     })
@@ -306,7 +344,7 @@ impl Doc {
 
     pub fn finish(mut self) -> Result<Vec<u8>, String> {
         if fonts().is_empty() {
-            return Err("Δεν βρέθηκαν οι γραμματοσειρές των Windows για το PDF.".into());
+            return Err("Δεν βρέθηκε γραμματοσειρά για το PDF (Arial ή Liberation Sans).".into());
         }
         let (count, base) = (self.pages.len(), self.size.1 - 8.0 * MM);
         for page in self.pages.iter_mut().filter(|_| !self.foot.is_empty()) {

@@ -20,13 +20,21 @@ fernet = { version = "0.2", default-features = false, features = ["rustcrypto"] 
 scrypt = { version = "0.11", default-features = false }
 base64 = "0.22"
 getrandom = "0.3"
-# Διαχείριση διαπιστευτηρίων των Windows, για το «Να με θυμάσαι».
-keyring = { version = "3", default-features = false, features = ["windows-native"] }
 rfd = "0.15"
 qrcodegen = "1.8"
 # PDF μόνο με Rust. Τα δικά του features θα έφερναν εικόνες και shaping που δεν χρειαζόμαστε.
 krilla = { version = "0.8", default-features = false }
 skrifa = "0.50"
+
+# Αποθήκη κωδικών του συστήματος, για το «Να μη ζητείται ξανά».
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
 
 [build-dependencies]
 slint-build = "1.19"

@@ -1,0 +1,271 @@
+# Ετικέτα vX.Y.Z → έκδοση στα Releases με αρχεία για Windows, macOS και Linux.
+# Χειροκίνητη εκτέλεση (Run workflow) → τα ίδια αρχεία μόνο ως artifacts, χωρίς έκδοση.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-latest, targets: x86_64-pc-windows-msvc }
+          # Universal: ένα αρχείο για Apple Silicon και Intel.
+          - { name: macos, os: macos-latest, targets: aarch64-apple-darwin x86_64-apple-darwin }
+          # Όχι ubuntu-latest: όσο παλιότερο το glibc, τόσο περισσότερες διανομές.
+          - { name: linux, os: ubuntu-24.04, targets: x86_64-unknown-linux-gnu }
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # Μόνο αν υπάρχουν. Οι ίδιες οι τιμές δίνονται μόνο στα βήματα της υπογραφής, όχι στη μεταγλώττιση.
+      SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
+      NOTARIZED: ${{ secrets.MACOS_CERTIFICATE != '' && secrets.APPLE_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Έκδοση
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [[ $GITHUB_REF_TYPE == tag && $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "::error::Η ετικέτα $GITHUB_REF_NAME δεν ταιριάζει με την έκδοση $version του Cargo.toml"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          mkdir dist
+
+      - name: Βιβλιοθήκες Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libfontconfig1-dev libxkbcommon-dev \
+            libxkbcommon-x11-0 libxcursor1 libxi6 fonts-liberation fonts-dejavu-core xvfb
+
+      - name: Rust
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add $TARGETS
+
+      - name: Έλεγχοι
+        run: cargo test --locked
+
+      - name: Μεταγλώττιση
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          for target in $TARGETS; do cargo build --release --locked --target "$target"; done
+
+      - name: Πακέτο Windows
+        if: runner.os == 'Windows'
+        run: |
+          cp target/x86_64-pc-windows-msvc/release/mydata-desktop.exe LICENSE README.md dist/
+          cd dist
+          7z a "mydata-desktop-$VERSION-windows-x64.zip" mydata-desktop.exe LICENSE README.md
+          mv mydata-desktop.exe "$RUNNER_TEMP/"
+          rm LICENSE README.md
+          echo "BINARY=$RUNNER_TEMP/mydata-desktop.exe" >> "$GITHUB_ENV"
+
+      - name: Πακέτο Linux
+        if: runner.os == 'Linux'
+        run: |
+          bin=target/x86_64-unknown-linux-gnu/release/mydata-desktop
+          name=mydata-desktop-$VERSION-linux-x64
+
+          mkdir "$name"
+          cp "$bin" LICENSE README.md packaging/mydata-desktop.desktop "$name/"
+          cp packaging/icon.png "$name/mydata-desktop.png"
+          tar --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
+
+          install -Dm755 "$bin" deb/usr/bin/mydata-desktop
+          install -Dm644 packaging/mydata-desktop.desktop deb/usr/share/applications/mydata-desktop.desktop
+          install -Dm644 packaging/icon.png deb/usr/share/icons/hicolor/256x256/apps/mydata-desktop.png
+          install -Dm644 LICENSE deb/usr/share/doc/mydata-desktop/copyright
+          mkdir deb/DEBIAN
+          cat > deb/DEBIAN/control <<END
+          Package: mydata-desktop
+          Version: $VERSION
+          Section: misc
+          Priority: optional
+          Architecture: amd64
+          Maintainer: tedlaz <tedlaz@users.noreply.github.com>
+          Homepage: https://github.com/$GITHUB_REPOSITORY
+          Depends: libc6 (>= 2.39), libgcc-s1, libssl3t64 | libssl3, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, fonts-liberation, xdg-utils
+          Recommends: xdg-desktop-portal, gnome-keyring | kwalletmanager, fonts-dejavu-core
+          Description: Βιβλίο εσόδων-εξόδων myDATA, μόνο για ανάγνωση
+          END
+          dpkg-deb --build --root-owner-group deb "dist/$name.deb"
+          sudo apt-get install -y --no-install-recommends "./dist/$name.deb"
+          echo "BINARY=/usr/bin/mydata-desktop" >> "$GITHUB_ENV"
+
+      - name: Εφαρμογή macOS
+        if: runner.os == 'macOS'
+        run: |
+          app="$RUNNER_TEMP/dmg/myDATA Desktop.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" icon.iconset
+          lipo -create -output "$app/Contents/MacOS/mydata-desktop" target/*-apple-darwin/release/mydata-desktop
+          sed "s/@VERSION@/$VERSION/" packaging/Info.plist > "$app/Contents/Info.plist"
+          plutil -lint "$app/Contents/Info.plist"
+          for size in 16 32 128 256; do
+            sips -z $size $size packaging/icon.png --out "icon.iconset/icon_${size}x${size}.png"
+          done
+          cp icon.iconset/icon_32x32.png icon.iconset/icon_16x16@2x.png
+          cp icon.iconset/icon_256x256.png icon.iconset/icon_128x128@2x.png
+          iconutil -c icns icon.iconset -o "$app/Contents/Resources/icon.icns"
+          cp LICENSE "$app/Contents/Resources/"
+          ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
+          echo "APP=$app" >> "$GITHUB_ENV"
+          echo "DMG=dist/mydata-desktop-$VERSION-macos-universal.dmg" >> "$GITHUB_ENV"
+          echo "BINARY=$app/Contents/MacOS/mydata-desktop" >> "$GITHUB_ENV"
+
+      - name: Πιστοποιητικό Developer ID
+        if: runner.os == 'macOS' && env.SIGNED == 'true'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain=$RUNNER_TEMP/signing.keychain-db
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          base64 --decode <<< "$MACOS_CERTIFICATE" > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ { print $2; exit }')
+          if [[ -z $identity ]]; then
+            echo "::error::Το MACOS_CERTIFICATE δεν περιέχει έγκυρο «Developer ID Application»"
+            exit 1
+          fi
+          echo "IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - name: Υπογραφή και DMG
+        if: runner.os == 'macOS'
+        run: |
+          if [[ $SIGNED == true ]]; then
+            # Hardened runtime και χρονοσφραγίδα: τα απαιτεί το notarization.
+            codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
+          else
+            echo "::warning::Χωρίς MACOS_CERTIFICATE: υπογραφή ad-hoc. Το macOS θα ζητήσει «Άνοιγμα ούτως ή άλλως»."
+            # Και η ad-hoc χρειάζεται: το lipo χαλά την υπογραφή του linker και το Apple Silicon δεν τρέχει ανυπόγραφα.
+            codesign --force --sign - "$APP"
+          fi
+          codesign --verify --strict --verbose=2 "$APP"
+          lipo "$APP/Contents/MacOS/mydata-desktop" -verify_arch arm64 x86_64
+          hdiutil create -volname "myDATA Desktop" -srcfolder "$RUNNER_TEMP/dmg" -fs HFS+ -format UDZO "$DMG"
+          if [[ $SIGNED == true ]]; then codesign --timestamp --sign "$IDENTITY" "$DMG"; fi
+
+      - name: Notarization
+        if: runner.os == 'macOS' && env.NOTARIZED == 'true'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          key=$RUNNER_TEMP/notary.p8
+          auth=(--key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$APPLE_API_KEY" > "$key"
+          result=$(xcrun notarytool submit "$DMG" "${auth[@]}" --wait --timeout 30m --output-format json)
+          echo "$result"
+          if [[ $(jq -r .status <<< "$result") != Accepted ]]; then
+            xcrun notarytool log "$(jq -r .id <<< "$result")" "${auth[@]}"
+            exit 1
+          fi
+          xcrun stapler staple "$DMG"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+
+      - name: Διαγραφή πιστοποιητικού
+        if: always() && runner.os == 'macOS' && env.SIGNED == 'true'
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+
+      # Ανοίγει και μένει ανοιχτή; Με άδεια βάση σε προσωρινό φάκελο.
+      - name: Δοκιμή εκκίνησης
+        env:
+          MYDATA_DATA_DIR: ${{ runner.temp }}/smoke
+          RUST_BACKTRACE: "1"
+        run: |
+          mkdir "$MYDATA_DATA_DIR"
+          if [[ $RUNNER_OS == Linux ]]; then
+            Xvfb :99 -screen 0 1440x900x24 & export DISPLAY=:99
+            sleep 2
+          fi
+          "$BINARY" & pid=$!
+          sleep 10
+          kill -0 $pid
+          test -s "$MYDATA_DATA_DIR/mydata.db"
+          kill $pid
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mydata-desktop-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Έκδοση στα Releases
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - run: cd dist && sha256sum -- * | tee SHA256SUMS.txt
+
+      # Απόδειξη ότι τα αρχεία βγήκαν από αυτό το workflow: gh attestation verify <αρχείο> --repo <αποθετήριο>
+      - uses: actions/attest@v4
+        with:
+          subject-path: dist/*
+
+      - name: Δημοσίευση
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NOTARIZED: ${{ secrets.MACOS_CERTIFICATE != '' && secrets.APPLE_API_KEY != '' }}
+        run: |
+          cat > notes.md <<'END'
+          ### Λήψη
+          - **Windows:** `windows-x64.zip`. Αποσυμπίεσε και τρέξε το `mydata-desktop.exe`. Δεν έχει ψηφιακή υπογραφή: αν εμφανιστεί το SmartScreen, «Περισσότερες πληροφορίες» → «Εκτέλεση ούτως ή άλλως».
+          - **macOS 11+** (Apple Silicon και Intel): `macos-universal.dmg`. Σύρε την εφαρμογή στις Εφαρμογές.
+          - **Linux** (Ubuntu 24.04, Debian 13 ή νεότερα): `linux-x64.deb`. Για άλλες διανομές με glibc 2.39+: `linux-x64.tar.gz`.
+          END
+          if [[ $NOTARIZED != true ]]; then
+            echo '- Στο macOS η εφαρμογή δεν είναι ελεγμένη από την Apple. Στο πρώτο άνοιγμα θα την μπλοκάρει: Ρυθμίσεις συστήματος → Απόρρητο και ασφάλεια → «Άνοιγμα ούτως ή άλλως».' >> notes.md
+          fi
+          flags=()
+          if [[ $GITHUB_REF_NAME == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "myDATA Desktop $GITHUB_REF_NAME" \
+            --notes-file notes.md --generate-notes "${flags[@]}"

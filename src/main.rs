@@ -45,7 +45,7 @@ struct State {
     conn: Connection,
     companies: Vec<Company>,
     vault: Option<Vault>,
-    /// Το κλειδί φυλάσσεται στα Windows: ανοίγει χωρίς κωδικό.
+    /// Το κλειδί φυλάσσεται στον υπολογιστή: ανοίγει χωρίς κωδικό.
     remembered: bool,
     /// Ανοιχτά παράθυρα (τα κλειστά φεύγουν στο επόμενο άνοιγμα).
     windows: Vec<AppWindow>,

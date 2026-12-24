@@ -16,10 +16,10 @@ pub struct Record {
 /// Το δεύτερο είναι το ίδιο το κλειδί (DEK), για το «Να με θυμάσαι».
 pub struct Vault(Fernet, String);
 
-/// Θέση στη Διαχείριση διαπιστευτηρίων των Windows. Με το salt: άλλη βάση ή νέος κωδικός στο mydata-classifier
+/// Θέση στη Διαχείριση διαπιστευτηρίων (Windows), στο Keychain (macOS) ή στο Secret Service (Linux). Με το salt: άλλη βάση ή νέος κωδικός στο mydata-classifier
 /// δεν βρίσκουν την παλιά εγγραφή και ξαναζητιέται ο κωδικός.
 fn entry(rec: &Record) -> Result<keyring::Entry, String> {
-    keyring::Entry::new("myDATA Desktop", &rec.salt).map_err(|e| format!("Διαχείριση διαπιστευτηρίων των Windows: {e}"))
+    keyring::Entry::new("myDATA Desktop", &rec.salt).map_err(|e| format!("Αποθήκη κωδικών του συστήματος: {e}"))
 }
 
 fn kek(password: &str, salt: &[u8]) -> Result<Fernet, String> {
@@ -45,7 +45,7 @@ impl Vault {
         Fernet::new(&key).map(|f| Vault(f, key))
     }
 
-    /// Φυλάει το κλειδί για τον χρήστη των Windows. Ο κωδικός δεν αποθηκεύεται πουθενά.
+    /// Φυλάει το κλειδί για τον χρήστη του υπολογιστή. Ο κωδικός δεν αποθηκεύεται πουθενά.
     pub fn remember(&self, rec: &Record) -> Result<(), String> {
         entry(rec)?.set_password(&self.1).map_err(|e| format!("Ο κωδικός δεν αποθηκεύτηκε: {e}"))
     }
@@ -88,8 +88,9 @@ pub fn forget(rec: &Record) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// Γράφει και σβήνει μία εγγραφή με δικό της τυχαίο salt.
+    /// Γράφει και σβήνει μία εγγραφή με δικό της τυχαίο salt. Μόνο Windows: αλλού η αποθήκη μπορεί να ζητήσει άδεια ή να λείπει.
     #[test]
+    #[cfg_attr(not(windows), ignore)]
     fn remembers_until_forgotten() {
         let (vault, rec) = Vault::create("δοκιμή", "demo-pass-1").unwrap();
         let secret = vault.enc("κλειδί");
