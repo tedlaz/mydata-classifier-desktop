@@ -841,7 +841,7 @@ mod tests {
     fn fetched(body: &str) -> Fetched {
         let page = |b: &str| format!("<RequestedDoc xmlns=\"http://www.aade.gr/myDATA/invoice/v1.0\" xmlns:e=\"urn:e\">{b}</RequestedDoc>");
         let get = |ep, _: &[(&str, String)]| Ok(page(if ep == mydata::Endpoint::RequestDocs { body } else { "" }));
-        mydata::fetch(get, "999758350", Span::Period(day("2026-01-01"), day("2026-01-31"), None), day("2026-01-31")).unwrap()
+        mydata::fetch(get, "123456789", Span::Period(day("2026-01-01"), day("2026-01-31"), None), day("2026-01-31")).unwrap()
     }
 
     fn inv(mark: &str, uid: &str) -> String {
@@ -854,7 +854,7 @@ mod tests {
     #[test]
     fn refetch_never_loses_local_work() {
         let mut conn = memory();
-        let id = save_company(&conn, &Company { name: "Δ".into(), vat: "999758350".into(), prod: true, ..Default::default() }).unwrap();
+        let id = save_company(&conn, &Company { name: "Δ".into(), vat: "123456789".into(), prod: true, ..Default::default() }).unwrap();
         let z = day("2026-01-31");
         let job = Job::Period(day("2026-01-01"), z);
         store(&mut conn, id, job, z, &[fetched(&(inv("10", "U1") + &inv("11", "U2")))]).unwrap();
@@ -880,7 +880,7 @@ mod tests {
     #[test]
     fn first_then_only_new_marks() {
         let mut conn = memory();
-        let own = "999758350";
+        let own = "123456789";
         save_company(&conn, &Company { name: "Δ".into(), vat: own.into(), prod: true, ..Default::default() }).unwrap();
         let company = companies(&conn).unwrap().remove(0);
         let (start, today) = (day("2026-01-01"), day("2026-02-20"));

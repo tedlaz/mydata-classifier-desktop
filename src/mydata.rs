@@ -692,7 +692,7 @@ pub fn vies_names(vats: &[String]) -> Vec<(String, String)> {
 mod tests {
     use super::*;
 
-    const OWN: &str = "999758350";
+    const OWN: &str = "123456789";
 
     fn inv(mark: &str, issuer: &str, counterpart: &str, typ: &str, date: &str, extra: &str) -> String {
         let party = |tag: &str, vat: &str| if vat.is_empty() { String::new() } else { format!("<{tag}><vatNumber>{vat}</vatNumber></{tag}>") };

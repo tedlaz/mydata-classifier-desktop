@@ -1626,7 +1626,7 @@ mod tests {
     #[test]
     fn party_card() {
         let conn = db::memory();
-        let id = db::save_company(&conn, &Company { name: "Δ".into(), vat: "999758350".into(), ..Default::default() }).unwrap();
+        let id = db::save_company(&conn, &Company { name: "Δ".into(), vat: "123456789".into(), ..Default::default() }).unwrap();
         for (mark, kind, code, vat) in [("1", "income", "1.1", "A"), ("2", "expense", "1.1", "A"), ("3", "expense", "5.1", "A"), ("4", "expense", "1.1", "B")] {
             conn.execute(
                 "INSERT INTO documents (company_id, mark, kind, invoice_type, counterparty_vat, issue_date, total_net, status) VALUES (?, ?, ?, ?, ?, '2024-05-01', 10, 'confirmed')",
