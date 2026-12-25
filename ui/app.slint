@@ -54,9 +54,13 @@ export component AppWindow inherits Window {
     icon: @image-url("icon.png");
     preferred-width: 1280px;
     preferred-height: 780px;
-    min-width: 1060px;
-    min-height: 560px;
+    min-width: 900px;
+    min-height: 480px;
     background: Palette.background;
+
+    // Μικρή οθόνη (π.χ. 1360×768 με κλίμακα 125%): ο χώρος πηγαίνει στα δεδομένα.
+    property <bool> narrow: root.width < 1180px;
+    property <bool> short: root.height < 600px;
 
     // 0 έσοδα, 1 έξοδα, 2 συνοπτικό βιβλίο, 3 Φ2, 4 εταιρείες και βάση
     in-out property <int> page;
@@ -165,8 +169,10 @@ export component AppWindow inherits Window {
     }
 
     HorizontalLayout {
+        // Με x, ώστε το πλάτος του παραθύρου (narrow, short) να μην εξαρτάται από τη διάταξη.
+        x: 0px;
         Rectangle {
-            width: 210px;
+            width: root.narrow ? 196px : 210px;
             background: Palette.alternate-background;
             VerticalLayout {
                 padding: 12px;
@@ -198,7 +204,8 @@ export component AppWindow inherits Window {
             horizontal-stretch: 1;
             padding: 12px;
             spacing: 10px;
-            HorizontalLayout {
+            // Τον τίτλο τον δείχνουν ήδη το μενού και το παράθυρο.
+            if !root.short: HorizontalLayout {
                 spacing: 10px;
                 Rectangle { width: 5px; border-radius: 2px; background: Tone.ink(root.tones[root.page]); }
                 Text { horizontal-stretch: 1; text: root.titles[root.page]; font-size: 20px; font-weight: 600; }
@@ -218,6 +225,7 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     vertical-stretch: 1;
                     table := DocTable {
+                        narrow: root.narrow;
                         preferred-height: 160px;
                         vertical-stretch: 1;
                         rows: root.rows;
@@ -247,6 +255,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         preview := Preview {
+                            narrow: root.narrow;
                             preferred-height: Col.preview;
                             max-height: Col.preview;
                             paper: root.paper;
@@ -281,6 +290,7 @@ export component AppWindow inherits Window {
                 opened(period, income) => { root.open-period(period, income); }
             }
             if root.page == 3: VatPage {
+                narrow: root.narrow;
                 vertical-stretch: 1;
                 years: root.years;
                 year <=> root.vat-year;
@@ -331,7 +341,7 @@ export component AppWindow inherits Window {
                 Rectangle { vertical-stretch: 1; }
             }
 
-            HorizontalLayout {
+            if !root.short || root.busy || root.status != "": HorizontalLayout {
                 height: 20px;
                 spacing: 8px;
                 if root.busy: Spinner { width: 18px; height: 18px; indeterminate: true; }

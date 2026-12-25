@@ -39,6 +39,8 @@ export component Preview inherits Card {
     property <int> tone: doc.credit ? 8 : root.income ? 1 : 2;
     property <Party> other: paper.issuer.own ? paper.receiver : paper.issuer;
 
+    // Στενό παράθυρο: χώρος για την περιγραφή των γραμμών.
+    in property <bool> narrow;
     min-height: 120px;
     clip: true;
     border-color: Tone.ink(root.tone);
@@ -63,7 +65,7 @@ export component Preview inherits Card {
             padding: 10px; padding-right: 2px;
             spacing: 12px;
             ScrollView {
-                width: 24%;
+                width: root.narrow ? 20% : 24%;
                 VerticalLayout {
                     padding-right: Col.scrollbar;
                     spacing: 5px;
@@ -105,10 +107,10 @@ export component Preview inherits Card {
                             spacing: 8px;
                             Cell { width: 20px; text: "#"; font-weight: 600; }
                             Cell { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "Περιγραφή"; font-weight: 600; }
-                            Cell { width: 78px; right: true; text: "Ποσότητα"; font-weight: 600; }
-                            Cell { width: 84px; right: true; text: "Καθαρή αξία"; font-weight: 600; }
+                            Cell { width: root.narrow ? 62px : 78px; right: true; text: "Ποσότητα"; font-weight: 600; }
+                            Cell { width: root.narrow ? 76px : 84px; right: true; text: "Καθαρή αξία"; font-weight: 600; }
                             Cell { width: 44px; right: true; text: "ΦΠΑ %"; font-weight: 600; color: Tone.ink(3); }
-                            Cell { width: 74px; right: true; text: "ΦΠΑ"; font-weight: 600; color: Tone.ink(3); }
+                            Cell { width: root.narrow ? 66px : 74px; right: true; text: "ΦΠΑ"; font-weight: 600; color: Tone.ink(3); }
                         }
                     }
                     ScrollView {
@@ -127,10 +129,10 @@ export component Preview inherits Card {
                                         Text { min-width: 0px; preferred-width: 0px; text: l.description != "" ? l.description : l.code != "" ? l.code : "Χωρίς περιγραφή στο myDATA"; opacity: l.description != "" || l.code != "" ? 1 : 0.7; wrap: word-wrap; }
                                         if l.description != "" && l.code != "": Text { min-width: 0px; preferred-width: 0px; text: "Κωδ. " + l.code; font-size: 11px; opacity: 0.7; overflow: elide; }
                                     }
-                                    Cell { width: 78px; right: true; text: l.quantity + " " + l.unit; vertical-alignment: top; }
-                                    Cell { width: 84px; right: true; text: l.net; font-weight: 600; vertical-alignment: top; }
+                                    Cell { width: root.narrow ? 62px : 78px; right: true; text: l.quantity + " " + l.unit; vertical-alignment: top; }
+                                    Cell { width: root.narrow ? 76px : 84px; right: true; text: l.net; font-weight: 600; vertical-alignment: top; }
                                     Cell { width: 44px; right: true; text: l.rate; color: Tone.ink(3); vertical-alignment: top; }
-                                    Cell { width: 74px; right: true; text: l.vat; color: Tone.ink(3); vertical-alignment: top; }
+                                    Cell { width: root.narrow ? 66px : 74px; right: true; text: l.vat; color: Tone.ink(3); vertical-alignment: top; }
                                 }
                             }
                         }
@@ -138,7 +140,7 @@ export component Preview inherits Card {
                 }
             }
             ScrollView {
-                width: 236px;
+                width: root.narrow ? 216px : 236px;
                 VerticalLayout {
                     padding-right: Col.scrollbar;
                     spacing: 4px;

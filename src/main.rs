@@ -735,6 +735,7 @@ fn open_document(shared: &Shared, company: i64, mark: &str) -> Result<(), String
         }
     });
     w.show().map_err(|e| e.to_string())?;
+    fit(&w, false);
     state.documents.push((key, w));
     Ok(())
 }
@@ -822,6 +823,7 @@ fn open_party(shared: &Shared, company: i64, vat: &str) -> Result<(), String> {
         });
     });
     w.show().map_err(|e| e.to_string())?;
+    fit(&w, false);
     state.parties.push((key, w));
     Ok(())
 }
@@ -1009,6 +1011,7 @@ fn open_list(ui: &AppWindow, shared: &Shared, state: &mut State, company: i64, h
         }
     });
     w.show().map_err(|e| e.to_string())?;
+    fit(&w, false);
     state.lists.push(w);
     Ok(())
 }
@@ -1167,6 +1170,7 @@ fn open_fetch(ui: &AppWindow, shared: &Shared, state: &mut State, company: &Comp
         }
     });
     w.show().map_err(|e| e.to_string())?;
+    fit(&w, false);
     state.fetching = Some((company.id, w));
     Ok(())
 }
@@ -1288,6 +1292,41 @@ fn startup_database() -> PathBuf {
 
 fn remember_database(conn: &Connection) {
     write_layout("database", db::path(conn).to_string_lossy().as_ref().into());
+}
+
+/// Παράθυρο μεγαλύτερο από την οθόνη (π.χ. 1360×768, ή κλίμακα 125%): μεγιστοποιείται, αλλιώς μικραίνει ώστε να χωρά ολόκληρο.
+fn fit<W: ComponentHandle + 'static>(w: &W, maximize: bool) {
+    use slint::winit_030::WinitWindowAccessor;
+    let weak = w.as_weak();
+    let _ = slint::spawn_local(async move {
+        let Some(w) = weak.upgrade() else { return };
+        let Ok(native) = w.window().winit_window().await else { return };
+        let Some(monitor) = native.current_monitor().or_else(|| native.primary_monitor()) else { return };
+        // ponytail: το winit δεν δίνει τον ελεύθερο χώρο· 48px είναι η γραμμή εργασιών των Windows, κάτω.
+        let bar = (48.0 * native.scale_factor()) as u32;
+        let (room, outer, inner) = (monitor.size(), native.outer_size(), native.inner_size());
+        let (width, height) = fitted((outer.width, outer.height), (room.width, room.height.saturating_sub(bar)));
+        if maximize && (width, height) != (outer.width, outer.height) {
+            return w.window().set_maximized(true);
+        }
+        let frame = (outer.width - inner.width, outer.height - inner.height);
+        if (width, height) != (outer.width, outer.height) {
+            w.window().set_size(slint::PhysicalSize::new(width.saturating_sub(frame.0), height.saturating_sub(frame.1)));
+        }
+        // Να μη βγαίνει έξω δεξιά ή κάτω από εκεί που το έβαλε το σύστημα. Στο Wayland η θέση δεν είναι γνωστή.
+        if let Ok(at) = native.outer_position() {
+            let (left, top) = (monitor.position().x, monitor.position().y);
+            let x = at.x.min(left + (room.width - width) as i32).max(left);
+            let y = at.y.min(top + room.height.saturating_sub(bar + height) as i32).max(top);
+            if (x, y) != (at.x, at.y) {
+                w.window().set_position(slint::PhysicalPosition::new(x, y));
+            }
+        }
+    });
+}
+
+fn fitted(size: (u32, u32), room: (u32, u32)) -> (u32, u32) {
+    (size.0.min(room.0), size.1.min(room.1))
 }
 
 fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, slint::PlatformError> {
@@ -1628,6 +1667,7 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
     });
 
     ui.show()?;
+    fit(&ui, true);
     state.borrow_mut().windows.push(ui.clone_strong());
     if like.is_some() {
         ui.invoke_reload();
@@ -1676,6 +1716,13 @@ mod tests {
         assert_eq!(step(day("2024-01-31"), 1, 0), day("2024-02-29"));
         assert_eq!(step(day("2026-03-01"), 0, -1), day("2026-02-28"));
         assert_eq!(step(day("2020-01-05"), 0, -7), day("2020-01-05"));
+    }
+
+    #[test]
+    fn windows_fit_small_screens() {
+        assert_eq!(fitted((1296, 811), (1360, 720)), (1296, 720));
+        assert_eq!(fitted((1616, 1016), (1360, 708)), (1360, 708));
+        assert_eq!(fitted((1296, 811), (1920, 1032)), (1296, 811));
     }
 
     #[test]

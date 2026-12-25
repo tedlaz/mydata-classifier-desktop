@@ -7,7 +7,8 @@ description = "Βιβλίο εσόδων-εξόδων myDATA, μόνο για α
 
 [dependencies]
 # Μόνο renderer-software: σχεδίαση στην CPU. Τα default features θα έφερναν femtovg (OpenGL).
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
+# «~»: το unstable-winit-030 (μέγεθος οθόνης, βλ. fit) μπορεί να αλλάξει σε επόμενη 1.x.
+slint = { version = "~1.19", default-features = false, features = ["unstable-winit-030", "std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
 ureq = { version = "3", default-features = false, features = ["native-tls", "gzip", "json"] }
 roxmltree = "0.21"
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }

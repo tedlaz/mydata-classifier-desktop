@@ -121,10 +121,12 @@ export component ListWindow inherits Window {
     icon: @image-url("icon.png");
     preferred-width: root.parts != 0 ? 1300px : 1040px;
     preferred-height: 560px;
-    min-width: 820px;
+    min-width: 720px;
     min-height: 320px;
     background: Palette.background;
     VerticalLayout {
+        // Με x, ώστε το πλάτος του παραθύρου (narrow, short) να μην εξαρτάται από τη διάταξη.
+        x: 0px;
         padding: 12px;
         spacing: 10px;
         HorizontalLayout {
@@ -139,6 +141,7 @@ export component ListWindow inherits Window {
             totals: root.totals;
             income: root.income;
             parts: root.parts;
+            narrow: root.width < (root.parts == 1 ? 1180px : 980px);
             empty-text: "Δεν υπάρχουν παραστατικά.";
             opened(i) => { root.open-document(i); }
         }
@@ -197,10 +200,12 @@ export component PartyWindow inherits Window {
     icon: @image-url("icon.png");
     preferred-width: 1060px;
     preferred-height: 680px;
-    min-width: 820px;
+    min-width: 720px;
     min-height: 420px;
     background: Palette.background;
     VerticalLayout {
+        // Με x, ώστε το πλάτος του παραθύρου (narrow, short) να μην εξαρτάται από τη διάταξη.
+        x: 0px;
         padding: 12px;
         spacing: 10px;
         HorizontalLayout {
@@ -240,6 +245,7 @@ export component PartyWindow inherits Window {
         table := DocTable {
             vertical-stretch: 1;
             ledger: true;
+            narrow: root.width < 980px;
             rows: root.rows;
             empty-text: "Δεν υπάρχουν παραστατικά.";
             opened(i) => { root.open-document(i); }

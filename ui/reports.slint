@@ -493,6 +493,7 @@ export component VatPage inherits VerticalLayout {
     in property <[Mark]> values;
     in property <Area> notes-area;
     in property <[string]> notes;
+    in property <bool> narrow;
     // 0 = το έντυπο, 1 = Συμφωνία Φ2
     in-out property <int> tab;
     in property <string> range;
@@ -513,9 +514,9 @@ export component VatPage inherits VerticalLayout {
         Button { text: "Συμφωνία Φ2"; primary: root.tab == 1; clicked => { root.tab = 1; } }
         Rectangle { horizontal-stretch: 1; }
         if root.tab == 1: Text { text: root.range; vertical-alignment: center; horizontal-stretch: 0; }
-        if root.tab == 0: Text { text: "401 πιστωτικό προηγ."; min-width: 28px; overflow: elide; vertical-alignment: center; horizontal-stretch: 0; }
+        if root.tab == 0: Text { text: root.narrow ? "401" : "401 πιστωτικό προηγ."; min-width: 28px; overflow: elide; vertical-alignment: center; horizontal-stretch: 0; }
         if root.tab == 0: LineEdit { width: 120px; accessible-label: "Κωδικός 401, πιστωτικό προηγούμενης περιόδου, κενό για αυτόματα"; placeholder-text: "αυτ. " + root.auto-credit; text <=> root.credit; edited => { root.changed(); } }
-        if root.tab == 0: Text { text: "483 χρεωστικό ≤30 €"; min-width: 28px; overflow: elide; vertical-alignment: center; horizontal-stretch: 0; }
+        if root.tab == 0: Text { text: root.narrow ? "483" : "483 χρεωστικό ≤30 €"; min-width: 28px; overflow: elide; vertical-alignment: center; horizontal-stretch: 0; }
         if root.tab == 0: LineEdit { width: 110px; accessible-label: "Κωδικός 483, χρεωστικό έως 30 ευρώ, κενό για αυτόματα"; placeholder-text: "αυτ. " + root.auto-debit; text <=> root.debit; edited => { root.changed(); } }
         PdfButton { clicked => { root.save(); } }
     }
