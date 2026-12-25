@@ -14,6 +14,7 @@ mod reports;
 mod retrieve;
 
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use chrono::{Datelike, Local, Months, NaiveDate};
@@ -34,6 +35,7 @@ const EDIT: i32 = 2;
 const UNLOCK: i32 = 3;
 const CREATE_USER: i32 = 4;
 const FETCH: i32 = 5;
+const DELETE: i32 = 6;
 const NO_XML: &str = "Δεν υπάρχει αποθηκευμένο XML (τοπική εγγραφή του mydata-classifier).";
 const BAD_DATES: &str = "Δώσε έγκυρες ημερομηνίες (ηη/μμ/εεεε), με το «Από» πριν από το «Έως».";
 
@@ -64,6 +66,8 @@ type Shared = Rc<RefCell<State>>;
 struct View {
     shown: Vec<BookRow>,
     years: Vec<i32>,
+    /// Το αρχείο και η εταιρεία: το ίδιο id σε άλλη βάση είναι άλλη εταιρεία.
+    database: PathBuf,
     company: i64,
     /// Περίοδος που έδειχνε το Φ2 (έτος, τριμηνιαία)· αλλάζει με την εταιρεία.
     vat_ready: bool,
@@ -235,8 +239,9 @@ fn reload(ui: &AppWindow, state: &State, view: &mut View) -> Result<(), String> 
     ui.set_remembered(state.remembered);
     let company = state.company(ui).cloned().unwrap_or_default();
     let today = Local::now().date_naive();
-    if view.company != company.id {
-        *view = View { company: company.id, ..Default::default() };
+    let database = db::path(&state.conn);
+    if view.company != company.id || view.database != database {
+        *view = View { company: company.id, database, ..Default::default() };
         ui.set_selected(-1);
     }
     // Έτη: όσα έχουν παραστατικά και το τρέχον· η επιλογή μένει στο ίδιο έτος.
@@ -261,14 +266,15 @@ fn reload(ui: &AppWindow, state: &State, view: &mut View) -> Result<(), String> 
         2 => reload_year(ui, state, view, &company),
         3 => reload_vat(ui, state, view, &company),
         _ => {
-            let path = db::data_dir().join("mydata.db").display().to_string();
+            let path = db::path(&state.conn);
+            ui.set_default_database(db::same_file(&path, &db::default_path()));
             let entry = |label: &str, value: &str| Field { label: label.into(), value: value.into() };
             ui.set_info(model(vec![
                 entry("Εταιρεία", &company.name),
                 entry("ΑΦΜ", &company.vat),
                 entry("Περιβάλλον", if company.prod { "Παραγωγικό" } else { "Δοκιμαστικό" }),
                 entry("Δηλώσεις ΦΠΑ", if company.quarterly { "Τριμηνιαίες" } else { "Μηνιαίες" }),
-                entry("Αρχείο βάσης", &path),
+                entry("Αρχείο βάσης", &path.display().to_string()),
             ]));
             Ok(())
         }
@@ -1176,7 +1182,7 @@ fn fetch(ui: &AppWindow, form: &FetchWindow, state: &State, company: Company, jo
     form.set_busy(true);
     form.set_failed(false);
     form.set_status("Σύνδεση με το myDATA…".into());
-    let (weak, form) = (ui.as_weak(), form.as_weak());
+    let (weak, form, path) = (ui.as_weak(), form.as_weak(), db::path(&state.conn));
     std::thread::spawn(move || {
         let tell = |message: String, failed: bool, reload: bool, done: bool| {
             let form = form.clone();
@@ -1201,7 +1207,7 @@ fn fetch(ui: &AppWindow, form: &FetchWindow, state: &State, company: Company, jo
                 tell(format!("{}: λήψη από το myDATA (σελίδα {pages})…", company.name), false, false, false);
                 client.get(endpoint, params)
             };
-            let mut conn = db::open()?;
+            let mut conn = db::open(&path)?;
             let done = retrieve::run(&mut conn, &company, job, today, get)?;
 
             let missing = db::nameless(&conn, &company)?;
@@ -1238,7 +1244,7 @@ fn summary(job: Job, done: &db::Stored) -> String {
 }
 
 /// Νέο κύριο παράθυρο. `like`: ξεκινά με την εταιρεία και την οθόνη ενός ανοιχτού.
-/// Πλάτη στηλών και ύψος προεπισκόπησης, σε αρχείο δίπλα στη βάση: η ίδια η βάση είναι κοινή με το mydata-classifier.
+/// Πλάτη στηλών και ύψος προεπισκόπησης, και η τελευταία βάση, στον φάκελο της εφαρμογής: η ίδια η βάση είναι κοινή με το mydata-classifier.
 fn layout() -> serde_json::Value {
     let text = std::fs::read_to_string(db::data_dir().join(LAYOUT)).unwrap_or_default();
     serde_json::from_str(&text).ok().filter(serde_json::Value::is_object).unwrap_or_else(|| serde_json::json!({}))
@@ -1261,14 +1267,27 @@ fn keep_layout(col: Col) {
     if let Some(h) = saved["preview"].as_f64().filter(|h| (120.0..=3000.0).contains(h)) {
         col.set_preview(h as f32);
     }
-    // Αν δεν γραφτεί, απλώς δεν θα το θυμάται: δεν αξίζει μήνυμα σε κάθε σύρσιμο.
-    let write = |key: &str, value: serde_json::Value| {
-        let mut all = layout();
-        all[key] = value;
-        let _ = std::fs::write(db::data_dir().join(LAYOUT), all.to_string());
-    };
-    col.on_columns_set(move |w| write("columns", w.iter().collect::<Vec<f32>>().into()));
-    col.on_preview_set(move |h| write("preview", h.into()));
+    col.on_columns_set(|w| write_layout("columns", w.iter().collect::<Vec<f32>>().into()));
+    col.on_preview_set(|h| write_layout("preview", h.into()));
+}
+
+/// Αν δεν γραφτεί, απλώς δεν θα το θυμάται: δεν αξίζει μήνυμα σε κάθε σύρσιμο.
+fn write_layout(key: &str, value: serde_json::Value) {
+    let mut all = layout();
+    all[key] = value;
+    let _ = std::fs::create_dir_all(db::data_dir());
+    let _ = std::fs::write(db::data_dir().join(LAYOUT), all.to_string());
+}
+
+/// Η βάση της εκκίνησης: το όρισμα (mydata-desktop.exe <βάση.db>), αλλιώς η τελευταία που άνοιξε, αλλιώς η προεπιλεγμένη.
+/// Με MYDATA_DATA_DIR πάντα εκείνου του φακέλου.
+fn startup_database() -> PathBuf {
+    let last = || layout()["database"].as_str().filter(|_| std::env::var_os("MYDATA_DATA_DIR").is_none()).map(PathBuf::from);
+    std::env::args_os().nth(1).map(PathBuf::from).or_else(last).unwrap_or_else(db::default_path)
+}
+
+fn remember_database(conn: &Connection) {
+    write_layout("database", db::path(conn).to_string_lossy().as_ref().into());
 }
 
 fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, slint::PlatformError> {
@@ -1417,10 +1436,10 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
     let (weak, st) = (ui.as_weak(), state.clone());
     ui.on_open_dialog(move |mode| {
         let (ui, st) = (weak.unwrap(), st.borrow());
-        if !unlocked(&ui, &st, mode) {
+        if mode != DELETE && !unlocked(&ui, &st, mode) {
             return;
         }
-        let current = st.company(&ui).filter(|_| mode == EDIT).cloned();
+        let current = st.company(&ui).filter(|_| mode == EDIT || mode == DELETE).cloned();
         let c = current.unwrap_or(Company { prod: true, ..Default::default() });
         let user_id = st.vault.as_ref().map(|v| v.dec(&c.user_id)).unwrap_or(Ok(String::new()));
         ui.set_form_error(user_id.as_ref().err().cloned().unwrap_or_default().into());
@@ -1432,6 +1451,7 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
             prod: c.prod,
             quarterly: c.quarterly,
         });
+        ui.set_delete_confirm("".into());
         ui.set_dialog(mode);
     });
 
@@ -1502,17 +1522,60 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
         }
     });
 
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_delete_company(move || {
+        let ui = weak.unwrap();
+        let deleted = (|| {
+            let mut st = st.borrow_mut();
+            let form = ui.get_form();
+            // Ίδιο όνομα με τη φόρμα: άλλο παράθυρο μπορεί να άλλαξε τη λίστα όσο ήταν ανοιχτή.
+            let c = st.company(&ui).filter(|c| c.name == form.name.as_str()).cloned().ok_or("Η εταιρεία δεν υπάρχει πια στη βάση.")?;
+            let expected = if c.vat.trim().is_empty() { &c.name } else { &c.vat };
+            if ui.get_delete_confirm().trim() != expected.trim() {
+                return Err("Δεν ταιριάζει. Η εταιρεία δεν διαγράφηκε.".to_string());
+            }
+            db::delete_company(&st.conn, c.id)?;
+            let scrubbed = db::scrub(&st.conn);
+            st.documents.iter().filter(|((id, _), _)| *id == c.id).for_each(|(_, w)| drop(w.hide()));
+            st.parties.iter().filter(|((id, _), _)| *id == c.id).for_each(|(_, w)| drop(w.hide()));
+            st.lists.iter().for_each(|w| drop(w.hide())); // δεν ξέρουν εταιρεία
+            if let Some((_, w)) = st.fetching.take_if(|(id, _)| *id == c.id) {
+                let _ = w.hide();
+            }
+            reload_companies(&mut st)?;
+            Ok((c.name, scrubbed))
+        })();
+        match deleted {
+            Ok((name, scrubbed)) => {
+                ui.set_dialog(0);
+                reload_all(&st);
+                match scrubbed {
+                    Ok(()) => say(&ui, &format!("Η εταιρεία «{name}» και τα δεδομένα της διαγράφηκαν οριστικά."), false),
+                    Err(e) => say(&ui, &format!("Η εταιρεία «{name}» διαγράφηκε, αλλά ίχνη της μένουν στο αρχείο ({e}). Πάτησε «Συμπίεση βάσης»."), true),
+                }
+            }
+            Err(e) => ui.set_form_error(e.into()),
+        }
+    });
+
     // Το παράθυρο επιλογής αρχείου σε δικό του νήμα: δεν παγώνει την εφαρμογή.
-    let weak = ui.as_weak();
-    ui.on_choose_database(move || {
-        let weak = weak.clone();
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_choose_database(move |new| {
+        let (weak, current) = (weak.clone(), db::path(&st.borrow().conn));
         std::thread::spawn(move || {
-            let dialog = rfd::FileDialog::new().set_title("Άνοιγμα βάσης ή αντιγράφου ασφαλείας του mydata-classifier").add_filter("Βάση mydata-classifier", &["db"]);
-            if let Some(path) = dialog.pick_file() {
-                let _ = weak.upgrade_in_event_loop(move |ui| ui.invoke_open_database(path.to_string_lossy().as_ref().into()));
+            let mut dialog = rfd::FileDialog::new().set_title(if new { "Νέα βάση" } else { "Άνοιγμα βάσης" }).add_filter("Βάση myDATA", &["db"]);
+            if let Some(dir) = current.parent().filter(|d| d.is_dir()) {
+                dialog = dialog.set_directory(dir);
+            }
+            let picked = if new { dialog.set_file_name("mydata.db").save_file() } else { dialog.pick_file() };
+            if let Some(path) = picked {
+                let _ = weak.upgrade_in_event_loop(move |ui| ui.invoke_open_database(path.to_string_lossy().as_ref().into(), new));
             }
         });
     });
+
+    let weak = ui.as_weak();
+    ui.on_open_default(move || weak.unwrap().invoke_open_database(db::default_path().to_string_lossy().as_ref().into(), false));
 
     let (weak, st) = (ui.as_weak(), state.clone());
     ui.on_vacuum(move || {
@@ -1525,32 +1588,40 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
     });
 
     let (weak, st) = (ui.as_weak(), state.clone());
-    ui.on_open_database(move |path| {
+    ui.on_open_database(move |path, new| {
         let ui = weak.unwrap();
         if ui.get_busy() {
             return say(&ui, "Περίμενε να τελειώσει η ανάκτηση και ξαναδοκίμασε.", true);
         }
         let opened = (|| {
             let mut st = st.borrow_mut();
-            db::import(std::path::Path::new(path.as_str()), &mut st.conn)?;
+            let path = Path::new(path.as_str());
+            if db::same_file(path, &db::path(&st.conn)) {
+                return Err("Αυτή η βάση είναι ήδη ανοιχτή.".to_string());
+            }
+            st.conn = if new { db::create(path)? } else { db::open_squeezed(path)? };
+            remember_database(&st.conn);
             recall(&mut st); // άλλη βάση, άλλος χρήστης
             // Τα παράθυρα παραστατικών έδειχναν την προηγούμενη βάση.
             st.documents.iter().for_each(|(_, w)| drop(w.hide()));
+            st.parties.iter().for_each(|(_, w)| drop(w.hide()));
             st.lists.iter().for_each(|w| drop(w.hide()));
             if let Some((_, w)) = st.fetching.take() {
                 let _ = w.hide();
             }
             for w in &st.windows {
                 w.set_no_database(false);
+                w.set_dialog(0); // φόρμα της προηγούμενης βάσης δεν αποθηκεύεται στη νέα
                 w.set_selected(-1);
                 w.set_company(-1);
             }
-            reload_companies(&mut st)
+            reload_companies(&mut st)?;
+            Ok(db::path(&st.conn))
         })();
         match opened {
-            Ok(()) => {
+            Ok(path) => {
                 reload_all(&st);
-                say(&ui, "Η βάση άνοιξε σε αντίγραφο· το αρχικό αρχείο δεν αλλάζει.", false);
+                say(&ui, &format!("Ανοιχτή βάση: {}", path.display()), false);
             }
             Err(e) => say(&ui, &e, true),
         }
@@ -1566,8 +1637,11 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
 
 fn main() -> Result<(), slint::PlatformError> {
     // Βάση που δεν ανοίγει (π.χ. παλιό σχήμα): η εφαρμογή ανοίγει άδεια, ώστε να μπορείς να ανοίξεις άλλη.
-    let (conn, problem) = match db::open_squeezed() {
-        Ok(conn) => (conn, None),
+    let (conn, problem) = match db::open_squeezed(&startup_database()) {
+        Ok(conn) => {
+            remember_database(&conn);
+            (conn, None)
+        }
         Err(e) => (Connection::open_in_memory().expect("SQLite"), Some(e)),
     };
     let state = Rc::new(RefCell::new(State { conn, companies: vec![], vault: None, remembered: false, windows: vec![], lists: vec![], documents: vec![], parties: vec![], fetching: None }));
@@ -1582,12 +1656,11 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         None => ui.invoke_reload(),
     }
-    // Προαιρετικό όρισμα: mydata-desktop.exe <βάση.db>
-    if let Some(path) = std::env::args().nth(1) {
-        ui.invoke_open_database(path.into());
-    }
     drop(ui);
-    slint::run_event_loop() // έως ότου κλείσει το τελευταίο παράθυρο
+    let done = slint::run_event_loop(); // έως ότου κλείσει το τελευταίο παράθυρο
+    // Τα παράθυρα κρατούν το state, άρα δεν κλείνει μόνο του: το -wal ενσωματώνεται και το .db μένει πλήρες για αντιγραφή.
+    state.borrow_mut().conn = Connection::open_in_memory().expect("SQLite");
+    done
 }
 
 #[cfg(test)]

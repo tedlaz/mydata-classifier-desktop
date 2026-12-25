@@ -68,7 +68,8 @@ pub fn data_dir() -> PathBuf {
     base.join("myDATA Desktop")
 }
 
-fn db_path() -> PathBuf {
+/// Η βάση που φτιάχνεται μόνη της στην πρώτη εκκίνηση.
+pub fn default_path() -> PathBuf {
     data_dir().join("mydata.db")
 }
 
@@ -93,21 +94,59 @@ fn check_schema(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub fn open() -> Result<Connection> {
-    std::fs::create_dir_all(data_dir()).map_err(|e| format!("{}: {e}", data_dir().display()))?;
-    let conn = Connection::open(db_path()).map_err(sql)?;
+/// Υπάρχον αρχείο, όπου κι αν βρίσκεται, επιτόπου. Δεν φτιάχνει αρχείο αν λείπει (π.χ. αποσυνδεδεμένος δίσκος).
+pub fn open(path: &Path) -> Result<Connection> {
+    if !path.is_file() {
+        return Err(format!("Δεν βρέθηκε το αρχείο {}.", path.display()));
+    }
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(sql)?;
     init(&conn)?;
     Ok(conn)
 }
 
+fn blank(path: &Path) -> bool {
+    std::fs::metadata(path).map_or(true, |m| m.len() == 0)
+}
+
+/// Νέα άδεια βάση. Αρχείο με περιεχόμενο δεν αντικαθίσταται ποτέ.
+pub fn create(path: &Path) -> Result<Connection> {
+    if !blank(path) {
+        return Err("Το αρχείο υπάρχει ήδη και δεν αντικαταστάθηκε. Δώσε άλλο όνομα ή πάτησε «Άνοιγμα βάσης…».".into());
+    }
+    let conn = Connection::open(path).map_err(sql)?;
+    fill(&conn)?;
+    Ok(conn)
+}
+
+fn fill(conn: &Connection) -> Result<()> {
+    conn.execute_batch(&format!("BEGIN;\n{}\nCOMMIT;", include_str!("schema.sql"))).map_err(sql)?;
+    init(conn)
+}
+
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+}
+
+/// Το αρχείο της σύνδεσης· κενό αν δεν έχει ανοίξει βάση.
+pub fn path(conn: &Connection) -> PathBuf {
+    conn.path().unwrap_or_default().into()
+}
+
+/// Μόνο η προεπιλεγμένη βάση είναι σίγουρα δική μας. Κάθε άλλη μπορεί να την έχει ανοιχτή το mydata-classifier, που
+/// κρατά τα λεξικά συμπίεσης στη μνήμη του: εκεί δεν φτιάχνουμε ούτε σβήνουμε λεξικό.
+fn own(conn: &Connection) -> bool {
+    let path = path(conn);
+    std::env::var_os("MYDATA_DATA_DIR").is_none() && (path.as_os_str().is_empty() || same_file(&path, &default_path()))
+}
+
 fn init(conn: &Connection) -> Result<()> {
     conn.busy_timeout(std::time::Duration::from_secs(10)).map_err(sql)?;
-    let empty = conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).map_err(sql)? == 0;
-    if empty {
-        conn.execute_batch(&format!("BEGIN;\n{}\nCOMMIT;", include_str!("schema.sql"))).map_err(sql)?;
-    }
     check_schema(conn)?;
-    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;").map_err(sql)?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;").map_err(sql)?;
+    if own(conn) {
+        // Τα άλλα αρχεία μένουν όπως είναι: το WAL δεν δουλεύει σε δίσκους δικτύου.
+        conn.execute_batch("PRAGMA journal_mode = WAL;").map_err(sql)?;
+    }
     load_codec(conn)
 }
 
@@ -137,11 +176,15 @@ fn load_codec(conn: &Connection) -> Result<()> {
 
 const XML_COLUMNS: [(&str, &str); 3] = [("documents", "raw_xml"), ("documents", "cls_xml"), ("mydata_archive", "xml")];
 
-/// Άνοιγμα στην εκκίνηση ή μετά από επαναφορά: και συμπίεση όπως στο init_db του web. Όχι σε βάση που μοιράζεται
-/// με το mydata-classifier (MYDATA_DATA_DIR): νέο λεξικό ενώ εκείνο τρέχει δεν θα το ήξερε· τη συμπιέζει το ίδιο.
-pub fn open_squeezed() -> Result<Connection> {
-    let conn = open()?;
-    if std::env::var_os("MYDATA_DATA_DIR").is_none() {
+/// Άνοιγμα από τον χρήστη ή στην εκκίνηση: η προεπιλεγμένη βάση φτιάχνεται αν λείπει, και συμπιέζεται όπως στο init_db του web.
+pub fn open_squeezed(path: &Path) -> Result<Connection> {
+    let conn = if path == default_path() && blank(path) {
+        std::fs::create_dir_all(data_dir()).map_err(|e| format!("{}: {e}", data_dir().display()))?;
+        create(path)?
+    } else {
+        open(path)?
+    };
+    if own(&conn) {
         squeeze(&conn)?;
     }
     Ok(conn)
@@ -190,51 +233,11 @@ fn squeeze(conn: &Connection) -> Result<()> {
 
 /// «Συμπίεση βάσης» του web: η SQLite δεν μικραίνει το αρχείο μόνη της. Μέγεθος πριν και μετά.
 pub fn vacuum(conn: &Connection) -> Result<(u64, u64)> {
-    let size = || std::fs::metadata(db_path()).map(|m| m.len()).unwrap_or(0);
+    let size = || std::fs::metadata(path(conn)).map(|m| m.len()).unwrap_or(0);
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").map_err(sql)?;
     let before = size();
     conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);").map_err(sql)?;
     Ok((before, size()))
-}
-
-/// Αντίγραφο της βάσης `source` (backup ή ζωντανή) γίνεται η βάση της εφαρμογής. Το αρχικό αρχείο δεν αλλάζει·
-/// η προηγούμενη βάση μένει ως mydata-before-restore-*.db.
-pub fn import(source: &Path, current: &mut Connection) -> Result<()> {
-    let live = db_path();
-    if source.canonicalize().ok().is_some_and(|s| live.canonicalize().ok() == Some(s)) {
-        return Err("Αυτή η βάση είναι ήδη ανοιχτή.".into());
-    }
-    let stamp = Local::now().format("%Y%m%d-%H%M%S-%6f");
-    let incoming = data_dir().join(format!("incoming-{stamp}.db"));
-    let copied = (|| {
-        let src = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(sql)?;
-        src.execute("VACUUM INTO ?", [incoming.to_string_lossy()]).map_err(|e| format!("Το αρχείο δεν ανοίγει ως βάση SQLite ({e})."))?;
-        let copy = Connection::open(&incoming).map_err(sql)?;
-        let ok: String = copy.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(sql)?;
-        if ok != "ok" {
-            return Err("Το αρχείο είναι κατεστραμμένο.".to_string());
-        }
-        check_schema(&copy)
-    })();
-    if let Err(e) = copied {
-        let _ = std::fs::remove_file(&incoming);
-        return Err(e);
-    }
-    // Κλείσιμο της τρέχουσας: το WAL της ενσωματώνεται και το αρχείο μπορεί να μετονομαστεί.
-    drop(std::mem::replace(current, Connection::open_in_memory().map_err(sql)?));
-    let safety = data_dir().join(format!("mydata-before-restore-{stamp}.db"));
-    let io = |e: std::io::Error| format!("Η βάση δεν αντικαταστάθηκε: {e}");
-    let swapped = if live.exists() { std::fs::rename(&live, &safety).map_err(io) } else { Ok(()) }.and_then(|()| {
-        std::fs::rename(&incoming, &live).map_err(|e| {
-            let _ = std::fs::rename(&safety, &live);
-            io(e)
-        })
-    });
-    if swapped.is_err() {
-        let _ = std::fs::remove_file(&incoming);
-    }
-    *current = open_squeezed()?;
-    swapped
 }
 
 fn setting(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -503,6 +506,63 @@ impl Marks {
 
 const SENT: &str = "RequestTransmittedDocs";
 const RECEIVED: &str = "RequestDocs";
+
+/// Οριστική διαγραφή εταιρείας: τα δικά της με cascade, και όσα αφήνει πίσω το web — ρυθμίσεις, επωνυμίες που δεν
+/// χρησιμοποιεί άλλη εταιρεία, λεξικό συμπίεσης (έχει αποσπάσματα από τα XML της). Μετά χρειάζεται scrub().
+pub fn delete_company(conn: &Connection, id: i64) -> Result<()> {
+    // Σε βάση που μοιράζεται με το mydata-classifier το λεξικό μένει: εκείνο το έχει στη μνήμη του (βλ. own).
+    let own_dict = own(conn);
+    if own_dict {
+        let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+        let fail = |e: std::io::Error| rusqlite::Error::UserFunctionError(Box::new(e));
+        conn.create_scalar_function("z_plain", 1, flags, move |ctx| Codec::default().pack(&ctx.get::<String>(0)?).map_err(fail)).map_err(sql)?;
+    }
+    let tx = conn.unchecked_transaction().map_err(sql)?;
+    let run = |q: &str| tx.execute(q, [id]).map_err(sql);
+    let vats = |op: &str| {
+        format!(
+            "SELECT counterparty_vat AS vat FROM documents WHERE company_id {op} ?1 UNION SELECT vat FROM supplier_rules WHERE company_id {op} ?1 \
+             UNION SELECT vat FROM company_suppliers WHERE company_id {op} ?1 UNION SELECT aade_vat_number FROM companies WHERE id {op} ?1"
+        )
+    };
+    run(&format!("DELETE FROM suppliers WHERE vat IN ({}) AND NOT EXISTS (SELECT 1 FROM ({}) o WHERE o.vat = suppliers.vat)", vats("="), vats("<>")))?;
+    if run("DELETE FROM companies WHERE id = ?")? == 0 {
+        return Err("Η εταιρεία δεν υπάρχει πια στη βάση.".into());
+    }
+    run("DELETE FROM doc_rev WHERE company_id = ?")?; // το ξαναγράφει ο trigger της διαγραφής
+    // last_sync:income:5, review_vats_5 κ.λπ.
+    run("DELETE FROM settings WHERE key GLOB '*[:_]' || ?1")?;
+    if let Some(mut cycle) = setting(&tx, "auto_cycle_companies")?.and_then(|v| serde_json::from_str::<Value>(&v).ok()) {
+        match &mut cycle {
+            Value::Object(levels) => drop(levels.remove(&id.to_string())),
+            Value::Array(ids) => ids.retain(|v| v.as_i64() != Some(id)),
+            _ => {}
+        }
+        set_setting(&tx, "auto_cycle_companies", &cycle.to_string())?;
+    }
+    if active_company(&tx)? == id {
+        match companies(&tx)?.first() {
+            Some(c) => set_setting(&tx, "active_company_id", &c.id.to_string())?,
+            None => drop(tx.execute("DELETE FROM settings WHERE key = 'active_company_id'", []).map_err(sql)?),
+        }
+    }
+    if own_dict {
+        for (t, c) in XML_COLUMNS {
+            tx.execute(&format!("UPDATE {t} SET {c} = z_plain(unz({c})) WHERE typeof({c}) = 'blob'"), []).map_err(sql)?;
+        }
+        tx.execute("DELETE FROM zdicts", []).map_err(sql)?;
+    }
+    tx.commit().map_err(sql)?;
+    load_codec(conn)
+}
+
+/// Μετά τη διαγραφή: νέο λεξικό από όσα έμειναν, και VACUUM ώστε τα διαγραμμένα να μη μένουν σε ελεύθερες σελίδες ή στο WAL.
+pub fn scrub(conn: &Connection) -> Result<()> {
+    if own(conn) {
+        squeeze(conn)?;
+    }
+    vacuum(conn).map(|_| ())
+}
 
 fn mark_key(company: i64, kind: Kind, endpoint: &str) -> String {
     format!("mark_wm:{}:{endpoint}:{company}", kind.key())
@@ -826,7 +886,7 @@ pub fn report_docs(conn: &Connection, company: i64, kind: Kind, from: NaiveDate,
 #[cfg(test)]
 pub fn memory() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
-    init(&conn).unwrap();
+    fill(&conn).unwrap();
     conn
 }
 
@@ -910,6 +970,69 @@ mod tests {
     }
 
     #[test]
+    fn deleted_company_leaves_nothing() {
+        let conn = memory();
+        let add = |name: &str, vat: &str| save_company(&conn, &Company { name: name.into(), vat: vat.into(), ..Default::default() }).unwrap();
+        let (gone, kept) = (add("Α", "111"), add("Β", "222"));
+        let dict = codec::train(&(0..2000).map(|i| format!("<invoice><mark>{}</mark>ΦΕΥΓΕΙ {}</invoice>", i * 7919, i % 13)).collect::<Vec<_>>()).unwrap();
+        conn.execute("INSERT INTO zdicts (id, dict) VALUES (1, ?)", [dict]).unwrap();
+        load_codec(&conn).unwrap();
+        for (company, vat) in [(gone, "501"), (gone, "502"), (kept, "502")] {
+            conn.execute("INSERT INTO documents (company_id, mark, counterparty_vat, raw_xml) VALUES (?1, ?2, ?2, z('<x>' || ?2 || '</x>'))", params![company, vat]).unwrap();
+            conn.execute("INSERT INTO mydata_archive (company_id, kind, mark, xml) VALUES (?1, 'invoice', ?2, z('<a/>'))", params![company, vat]).unwrap();
+        }
+        conn.execute("INSERT INTO classifications (document_id) SELECT id FROM documents", []).unwrap();
+        conn.execute("INSERT INTO suppliers (vat, name) VALUES ('111', 'α'), ('501', 'β'), ('502', 'γ'), ('503', 'δ')", []).unwrap();
+        for key in [format!("last_sync:income:{gone}"), format!("review_vats_{gone}"), format!("last_sync:income:{kept}"), format!("last_sync:income:7{gone}")] {
+            set_setting(&conn, &key, "x").unwrap();
+        }
+        set_setting(&conn, "auto_cycle_companies", &format!(r#"{{"{gone}":"fetch","{kept}":"fetch"}}"#)).unwrap();
+        set_setting(&conn, "active_company_id", &gone.to_string()).unwrap();
+
+        delete_company(&conn, gone).unwrap();
+        let list = |q: &str| -> Vec<String> { conn.prepare(q).unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect() };
+        for t in ["documents", "mydata_archive", "doc_rev"] {
+            assert_eq!(list(&format!("SELECT CAST(company_id AS TEXT) FROM {t}")), [kept.to_string()], "{t}");
+        }
+        assert_eq!(list("SELECT CAST(COUNT(*) AS TEXT) FROM classifications"), ["1"]);
+        assert_eq!(list("SELECT vat FROM suppliers ORDER BY vat"), ["502", "503"]);
+        assert_eq!(list("SELECT key FROM settings WHERE value = 'x' ORDER BY key"), [format!("last_sync:income:{kept}"), format!("last_sync:income:7{gone}")]);
+        assert_eq!(setting(&conn, "auto_cycle_companies").unwrap().unwrap(), format!(r#"{{"{kept}":"fetch"}}"#));
+        assert_eq!(active_company(&conn).unwrap(), kept);
+        // Τα XML των άλλων διαβάζονται χωρίς το παλιό λεξικό.
+        assert!(list("SELECT CAST(id AS TEXT) FROM zdicts").is_empty());
+        assert_eq!(list("SELECT unz(raw_xml) FROM documents"), ["<x>502</x>"]);
+        assert!(delete_company(&conn, gone).is_err());
+        delete_company(&conn, kept).unwrap();
+        assert_eq!(active_company(&conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn opens_any_file_in_place() {
+        let dir = std::env::temp_dir().join(format!("mydata δοκιμή {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("πελάτες.db");
+        assert!(open(&file).is_err() && !file.exists());
+        let conn = create(&file).unwrap();
+        assert!(same_file(&path(&conn), &file) && !own(&conn));
+        save_company(&conn, &Company { name: "Α".into(), ..Default::default() }).unwrap();
+        drop(conn);
+        assert!(create(&file).is_err()); // δεν πατά υπάρχουσα
+        let conn = open_squeezed(&file).unwrap();
+        assert_eq!(companies(&conn).unwrap()[0].name, "Α");
+        assert!(vacuum(&conn).unwrap().1 > 0);
+        drop(conn);
+        // Ξένο αρχείο: ούτε ανοίγει ούτε αλλάζει.
+        let other = dir.join("other.db");
+        std::fs::write(&other, "δεν είναι βάση").unwrap();
+        assert!(open(&other).is_err());
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "δεν είναι βάση");
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(files, 2); // ούτε αντίγραφα ούτε -wal
+    }
+
+    #[test]
     fn credentials_round_trip() {
         let mut conn = memory();
         let id = save_company(&conn, &Company { name: "Δ".into(), key: "μυστικό".into(), ..Default::default() }).unwrap();
@@ -943,7 +1066,7 @@ mod tests {
         let sample: Vec<String> = rows[..2000].iter().map(|r| r.0.clone()).collect();
         let same_dict = codec::train(&sample).unwrap() == trained;
         println!("ίδια bytes: zstd {zstd_same}/{n}, zlib {zlib_same}/{n} (Rust {ours} bytes, web {theirs}), λεξικό {same_dict}", n = rows.len());
-        squeeze(&open().unwrap()).unwrap();
+        squeeze(&open(&default_path()).unwrap()).unwrap();
         // Το zlib της Python είναι zlib-ng (C) και εδώ η μεταφορά του σε Rust: ίδια μορφή και μέγεθος, όχι πάντα ίδια bytes.
         assert!(zstd_same == rows.len() && same_dict && ours.abs_diff(theirs) * 1000 < theirs);
     }
@@ -966,7 +1089,7 @@ mod tests {
             let new = params.iter().any(|(k, v)| *k == "mark" && v != "0"); // μόνο όσα έχουν MARK μετά το W
             std::fs::read_to_string(pages.join(format!("{ep:?}{}.xml", if new { ".new" } else { "" }))).map_err(|e| e.to_string())
         };
-        let mut conn = open().unwrap();
+        let mut conn = open(&default_path()).unwrap();
         let company = companies(&conn).unwrap().into_iter().find(|c| c.id.to_string() == env("COMPAT_ID")).unwrap();
         assert_eq!(company.vat, env("COMPAT_VAT"));
         let done = crate::retrieve::run(&mut conn, &company, job, Local::now().date_naive(), get).unwrap();

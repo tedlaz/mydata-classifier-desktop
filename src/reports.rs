@@ -859,7 +859,7 @@ mod tests {
     fn compat_reports() {
         use crate::{db, mydata::Kind};
         let out = std::env::var("COMPAT_OUT").expect("τρέξε το μέσω tests/reports.py");
-        let conn = db::open().unwrap();
+        let conn = db::open(&db::default_path()).unwrap();
         let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
         let mut all = serde_json::Map::new();
         for company in db::companies(&conn).unwrap() {

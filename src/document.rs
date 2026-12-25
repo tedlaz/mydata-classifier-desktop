@@ -425,7 +425,7 @@ mod tests {
     fn compat_paper() {
         use slint::Model;
         let value = |s: &str| s.replace('.', "").replace(',', ".").parse::<f64>().unwrap();
-        let conn = crate::db::open().unwrap();
+        let conn = crate::db::open(&crate::db::default_path()).unwrap();
         let mut q = conn.prepare("SELECT unz(raw_xml), COALESCE(cls_json, ''), mark FROM documents WHERE raw_xml IS NOT NULL").unwrap();
         let docs: Vec<(String, String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
         let (mut off, mut lost) = (vec![], vec![]);
