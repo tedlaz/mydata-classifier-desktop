@@ -101,6 +101,13 @@ pub fn save(conn: &Connection, company: i64, p: &Payment) -> Result<()> {
     found(changed.map_err(sql)?)
 }
 
+/// Όλες ή καμία.
+pub fn save_all(conn: &Connection, company: i64, payments: &[Payment]) -> Result<()> {
+    let tx = conn.unchecked_transaction().map_err(sql)?;
+    payments.iter().try_for_each(|p| save(&tx, company, p))?;
+    tx.commit().map_err(sql)
+}
+
 pub fn delete(conn: &Connection, company: i64, id: i64) -> Result<()> {
     found(conn.execute("DELETE FROM payments WHERE id = ? AND company_id = ?", [id, company]).map_err(sql)?)
 }
@@ -261,6 +268,8 @@ pub struct Balance {
     pub credit: i64,
     /// Είναι και πελάτης και προμηθευτής: η καρτέλα του έχει και τα δύο.
     pub both: bool,
+    /// Σημερινό υπόλοιπο, όποιο έτος κι αν φαίνεται: το ποσό που εξοφλεί.
+    pub due: i64,
 }
 
 impl Balance {
@@ -269,16 +278,26 @@ impl Balance {
     }
 }
 
-/// Πελάτες και προμηθευτές, χωριστά. Όποιος είναι και τα δύο μπαίνει και στους δύο, και τα δύο υπόλοιπά του δίνουν
-/// μαζί το υπόλοιπο της καρτέλας.
+/// Πελάτες και προμηθευτές. Όποιος είναι και τα δύο μπαίνει και στους δύο με όλη την καρτέλα του, συμψηφισμένη.
+/// Χωρίς ΑΦΜ δεν είναι ένας συναλλασσόμενος, οπότε εκεί έσοδα και έξοδα μένουν χωριστά.
 pub fn balances(conn: &Connection, company: i64, books: &[Vec<BookRow>; 2], year: Option<i32>) -> Result<[Vec<Balance>; 2]> {
     let mut all = [vec![], vec![]];
     for (vat, card) in cards(conn, company, None, books)? {
-        for (out, side) in all.iter_mut().zip(split(&vat, &card, year)) {
-            out.extend(side);
+        let sides = |year| if vat.trim_matches('0').is_empty() { split(&vat, &card, year) } else { offset(split(&vat, &card, year)) };
+        for ((out, side), now) in all.iter_mut().zip(sides(year)).zip(sides(None)) {
+            out.extend(side.map(|b| Balance { due: now.map_or(0, |n| n.balance()), ..b }));
         }
     }
     Ok(all)
+}
+
+/// Και οι δύο πλευρές δείχνουν το άθροισμά τους.
+fn offset(sides: [Option<Balance>; 2]) -> [Option<Balance>; 2] {
+    let [Some(a), Some(b)] = &sides else { return sides };
+    let sum = Balance {
+        documents: a.documents + b.documents, before: a.before + b.before, debit: a.debit + b.debit, credit: a.credit + b.credit, ..a.clone()
+    };
+    [Some(sum.clone()), Some(sum)]
 }
 
 fn split(vat: &str, card: &[Entry], year: Option<i32>) -> [Option<Balance>; 2] {
@@ -379,6 +398,10 @@ mod tests {
         assert_eq!(of(Some(2026)), [Some((1, 10000, 5000, 9000, 6000)), Some((1, 0, 7000, 7000, 0))]);
         assert_eq!(of(Some(2025)), [Some((1, 0, 10000, 0, 10000)), None]);
         assert_eq!(card.last().unwrap().balance, 6000); // τα δύο υπόλοιπα μαζί = η καρτέλα
+        // Στις λίστες: συμψηφισμένα και στις δύο, όπως η καρτέλα.
+        let merged = |year| offset(split("A", &card, year)).map(|b| b.map(|b| (b.documents, b.before, b.debit, b.credit, b.balance())));
+        assert_eq!(merged(None), [Some((3, 0, 22000, 16000, 6000)); 2]);
+        assert_eq!(merged(Some(2025)), of(Some(2025)));
         // Μόνο πελάτης: και η πληρωμή προς αυτόν μένει στους πελάτες.
         let only = entries(vec![(doc("1", "2026-03-01", 5.0), true, on_credit())], &mut HashMap::new(), vec![pay(1, "2026-05-01", false, 1.0, None)]);
         assert_eq!(split("A", &only, None).map(|b| b.map(|b| (b.balance(), b.both))), [Some((600, false)), None]);
@@ -403,6 +426,8 @@ mod tests {
         choose(&conn, company, "8", None).unwrap();
         assert!(chosen(&conn, company, "8").unwrap().is_none());
         assert!(save(&conn, company, &Payment { amount: 0.0, id: 0, ..p.clone() }).is_err());
+        assert!(save_all(&conn, company, &[Payment { id: 0, ..p.clone() }, Payment { amount: 0.0, id: 0, ..p.clone() }]).is_err());
+        assert_eq!(payments(&conn, company, None).unwrap().len(), 1); // όλες ή καμία
         assert!(delete(&conn, company + 1, 1).is_err());
         db::delete_company(&conn, company).unwrap(); // φεύγουν μαζί με την εταιρεία
         assert!(payments(&conn, company, Some("A")).unwrap().is_empty());

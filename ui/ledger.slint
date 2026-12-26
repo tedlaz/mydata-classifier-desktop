@@ -292,6 +292,9 @@ export component PartyWindow inherits Window {
 // Συγκεντρωτικά: μία γραμμή ανά πελάτη ή προμηθευτή.
 export struct PartyRow {
     name: string, vat: string, documents: string, before: string, debit: string, credit: string, balance: string, side: int, both: bool,
+    // Σημερινό υπόλοιπο χωρίς πρόσημο. due-side: 1 είσπραξη, 2 πληρωμή, 0 εξοφλημένο.
+    due: string, due-side: int,
+    marked: bool,
 }
 
 component SortHead inherits Rectangle {
@@ -319,9 +322,18 @@ export component PartiesPage inherits VerticalLayout {
     in-out property <int> selected: -1;
     in-out property <int> sort-column;
     in-out property <bool> descending;
+    // Πόσοι είναι επιλεγμένοι, και πόσοι από αυτούς έχουν υπόλοιπο.
+    in property <int> marked;
+    in property <int> open;
     callback changed();
     callback opened(string);
+    // γραμμή, Ctrl (προσθήκη ή αφαίρεση), Shift (έως εδώ)
+    callback picked(int, bool, bool);
+    callback pick-all();
+    callback close-all();
+    callback settle(PartyRow);
 
+    property <PartyRow> current: root.rows[root.selected];
     property <length> money: root.narrow ? 90px : 115px;
     property <length> gap: root.narrow ? 8px : 12px;
     property <length> vat: 90px;
@@ -332,9 +344,12 @@ export component PartiesPage inherits VerticalLayout {
         root.sort-column = column;
         root.changed();
     }
-    function pick(i: int) {
+    // Η γραμμή όπου σταμάτησε το πληκτρολόγιο ή το ποντίκι.
+    property <int> cursor: -1;
+    function pick(i: int, toggle: bool, range: bool) {
         if (i >= 0 && i < root.rows.length) {
-            root.selected = i;
+            root.cursor = i;
+            root.picked(i, toggle, range);
             if (-view.content-y > i * 28px) {
                 view.content-y = -i * 28px;
             } else if (-view.content-y + view.visible-height < (i + 1) * 28px) {
@@ -348,7 +363,8 @@ export component PartiesPage inherits VerticalLayout {
         spacing: 8px;
         LineEdit { horizontal-stretch: 1; accessible-label: "Αναζήτηση"; placeholder-text: "Αναζήτηση: επωνυμία, ΑΦΜ"; text <=> root.search; edited => { root.changed(); } }
         ComboBox { width: 150px; accessible-label: "Έτος"; model: root.years; current-index <=> root.year; selected => { root.changed(); } }
-        Button { text: "Άνοιγμα καρτέλας"; enabled: root.selected >= 0; clicked => { root.opened(root.rows[root.selected].vat); } }
+        if root.marked > 1: Button { text: "Κλείσιμο υπολοίπων (" + root.open + ")…"; enabled: root.open > 0; clicked => { root.close-all(); } }
+        if root.marked <= 1: Button { text: "Άνοιγμα καρτέλας"; enabled: root.selected >= 0; clicked => { root.opened(root.rows[root.selected].vat); } }
     }
     Card {
         vertical-stretch: 1;
@@ -375,26 +391,58 @@ export component PartiesPage inherits VerticalLayout {
                 accessible-role: AccessibleRole.list;
                 accessible-label: root.customers ? "Πελάτες" : "Προμηθευτές";
                 key-pressed(event) => {
-                    if (event.text == Key.DownArrow) { root.pick(root.selected + 1); return accept; }
-                    if (event.text == Key.UpArrow) { root.pick(root.selected - 1); return accept; }
-                    if (event.text == Key.Home) { root.pick(0); return accept; }
-                    if (event.text == Key.End) { root.pick(root.rows.length - 1); return accept; }
+                    if (event.text == Key.DownArrow) { root.pick((event.modifiers.shift ? root.cursor : root.selected) + 1, false, event.modifiers.shift); return accept; }
+                    if (event.text == Key.UpArrow) { root.pick((event.modifiers.shift ? root.cursor : root.selected) - 1, false, event.modifiers.shift); return accept; }
+                    if (event.text == Key.Home) { root.pick(0, false, event.modifiers.shift); return accept; }
+                    if (event.text == Key.End) { root.pick(root.rows.length - 1, false, event.modifiers.shift); return accept; }
+                    if (event.modifiers.control && (event.text == "a" || event.text == "α")) { root.pick-all(); return accept; }
                     if (event.text == Key.Return && root.selected >= 0) { root.opened(root.rows[root.selected].vat); return accept; }
+                    if (event.text == Key.Menu && root.selected >= 0) { menu.show({ x: 40px, y: view.content-y + (root.selected + 1) * 28px }); return accept; }
                     reject
+                }
+                // Χωρίς μέγεθος: ανοίγει μόνο με show(), αφού επιλεγεί η γραμμή.
+                menu := ContextMenuArea {
+                    x: 0px; y: 0px; width: 0px; height: 0px;
+                    Menu {
+                        if root.marked > 1: MenuItem {
+                            title: root.open == 0 ? "Εξοφλημένοι" : "Κλείσιμο υπολοίπων (" + root.open + ")…";
+                            enabled: root.open > 0;
+                            activated => { root.close-all(); }
+                        }
+                        if root.marked <= 1: MenuItem {
+                            title: root.current.due-side == 0 ? "Εξοφλημένο" : (root.current.due-side == 1 ? "Είσπραξη υπολοίπου " : "Πληρωμή υπολοίπου ") + root.current.due + " €…";
+                            enabled: root.current.due-side != 0;
+                            activated => { root.settle(root.current); }
+                        }
+                        if root.marked <= 1: MenuItem { title: "Άνοιγμα καρτέλας"; activated => { root.opened(root.current.vat); } }
+                    }
                 }
                 view := ListView {
                     for row[i] in root.rows: Rectangle {
                         height: 28px;
-                        property <bool> chosen: root.selected == i;
+                        property <bool> chosen: row.marked;
                         property <color> ink: chosen ? Palette.accent-foreground : Palette.foreground;
                         background: chosen ? Palette.accent-background : touch.has-hover ? Palette.control-background : mod(i, 2) == 1 ? Palette.alternate-background : transparent;
                         accessible-role: list-item;
                         accessible-label: row.name + " " + row.vat + " χρέωση " + row.debit + " πίστωση " + row.credit + " υπόλοιπο " + row.balance;
                         accessible-item-selected: chosen;
-                        accessible-action-default => { root.pick(i); }
+                        accessible-action-default => { root.pick(i, false, false); }
                         touch := TouchArea {
-                            clicked => { keys.focus(); root.pick(i); }
                             double-clicked => { root.opened(row.vat); }
+                            pointer-event(event) => {
+                                if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                                    keys.focus();
+                                    root.pick(i, event.modifiers.control, event.modifiers.shift);
+                                }
+                                // Με το πάτημα, ώστε η γραμμή να έχει φωτιστεί πριν ανοίξει το μενού. Πάνω στην επιλογή, αυτή μένει.
+                                if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                                    keys.focus();
+                                    if (!row.marked) { root.pick(i, false, false); }
+                                }
+                                if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                                    menu.show({ x: self.absolute-position.x + self.mouse-x - keys.absolute-position.x, y: self.absolute-position.y + self.mouse-y - keys.absolute-position.y });
+                                }
+                            }
                         }
                         HorizontalLayout {
                             padding-left: 10px;

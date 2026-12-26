@@ -22,7 +22,7 @@ export global Tone {
     public pure function ink(tone: int) -> color {
         !dark ? (tone == 0 ? #5a5a5a : root.print(tone))
             : tone == 1 ? #4fd1a0 : tone == 2 ? #ff9a6b : tone == 3 ? #8ab8f0 : tone == 4 ? #bba2ff : tone == 5 ? #f2c265
-            : tone == 6 ? #8a93ff : tone == 7 ? #d69aef : tone == 8 ? #ff99a4 : #c0c0c0
+            : tone == 6 ? #8a93ff : tone == 7 ? #d69aef : tone == 8 ? #ff99a4 : tone == 9 ? #6fcfd8 : #c0c0c0
     }
     public pure function soft(tone: int) -> color { root.ink(tone).with-alpha(dark ? 0.18 : 0.11) }
 }

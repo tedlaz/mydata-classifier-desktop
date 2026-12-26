@@ -1,0 +1,154 @@
+import { Button, ComboBox, Palette, ScrollView } from "std-widgets.slint";
+import { Card, Chip, Tone, Value } from "common.slint";
+
+export struct Settings { company: string, vat: string, prod: bool, quarterly: bool, database: string }
+
+// Ενότητα με δικό της χρώμα.
+component Section inherits Card {
+    in property <string> title;
+    in property <int> tone;
+    clip: true;
+    vertical-stretch: 0;
+    VerticalLayout {
+        padding: 1px;
+        Rectangle {
+            height: 34px;
+            background: Tone.soft(root.tone);
+            Text { x: 18px; text: root.title; color: Tone.ink(root.tone); font-size: 14px; font-weight: 700; }
+        }
+        VerticalLayout {
+            padding: 12px;
+            padding-left: 18px;
+            spacing: 12px;
+            @children
+        }
+    }
+    Rectangle { x: 0px; width: 5px; background: Tone.ink(root.tone); }
+}
+
+// Τι κάνει, αριστερά· τα κουμπιά του, δεξιά.
+component Setting inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> note;
+    spacing: 8px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text { min-width: 0px; preferred-width: 0px; text: root.title; font-weight: 600; overflow: elide; }
+        Text { min-width: 0px; preferred-width: 0px; text: root.note; font-size: 12px; opacity: 0.7; wrap: word-wrap; }
+    }
+    HorizontalLayout {
+        horizontal-stretch: 0;
+        spacing: 8px;
+        @children
+    }
+}
+
+component Line inherits Rectangle { height: 1px; background: Palette.border; }
+
+export component SettingsPage inherits ScrollView {
+    in property <Settings> settings;
+    in property <bool> has-company;
+    in property <bool> no-database;
+    in property <bool> default-database;
+    in property <bool> remembered;
+    in property <bool> busy;
+    in property <[string]> zooms;
+    in-out property <int> zoom;
+    // 1 νέα εταιρεία, 2 επεξεργασία, 6 διαγραφή
+    callback open-dialog(int);
+    callback choose-database(bool);
+    callback open-default();
+    callback vacuum();
+    callback forget-password();
+    callback zoomed(int);
+
+    content-width: self.visible-width;
+    content-height: max(self.visible-height, page.preferred-height);
+    page := VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: min(root.visible-width - 14px, 900px);
+        alignment: start;
+        spacing: 12px;
+
+        Section {
+            title: "Εταιρεία";
+            tone: 3;
+            if !root.has-company: Text { text: "Δεν υπάρχει εταιρεία σε αυτή τη βάση."; opacity: 0.7; }
+            if root.has-company: VerticalLayout {
+                spacing: 6px;
+                Text { min-width: 0px; preferred-width: 0px; text: root.settings.company; font-size: 18px; font-weight: 700; overflow: elide; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Text { text: "ΑΦΜ"; opacity: 0.7; vertical-alignment: center; }
+                    Value { width: 90px; text: root.settings.vat; font-weight: 700; vertical-alignment: center; accessible-label: "ΑΦΜ εταιρείας"; }
+                    Chip { text: root.settings.prod ? "Παραγωγικό περιβάλλον" : "Δοκιμαστικό περιβάλλον"; tone: root.settings.prod ? 1 : 5; }
+                    Chip { text: root.settings.quarterly ? "ΦΠΑ ανά τρίμηνο" : "ΦΠΑ ανά μήνα"; tone: 3; }
+                }
+            }
+            Line { }
+            Setting {
+                title: "Στοιχεία και κλειδιά myDATA";
+                note: "Επωνυμία, ΑΦΜ, κλειδιά, περιβάλλον και περίοδος ΦΠΑ.";
+                Button { text: "Επεξεργασία…"; enabled: root.has-company; clicked => { root.open-dialog(2); } }
+                Button { text: "Νέα εταιρεία…"; enabled: !root.no-database; clicked => { root.open-dialog(1); } }
+            }
+        }
+
+        Section {
+            title: "Βάση δεδομένων";
+            tone: 4;
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 20px;
+                    clip: true;
+                    Value { x: 0px; width: 100%; height: 100%; text: root.no-database ? "Δεν υπάρχει ανοιχτή βάση" : root.settings.database; font-weight: 600; vertical-alignment: center; accessible-label: "Αρχείο βάσης"; }
+                }
+                if root.default-database && !root.no-database: Chip { text: "Προεπιλεγμένη"; tone: 4; }
+            }
+            Line { }
+            Setting {
+                title: "Αρχείο βάσης";
+                note: "Ανοίγει εκεί που βρίσκεται, χωρίς αντιγραφή.";
+                Button { text: "Άνοιγμα…"; enabled: !root.busy; clicked => { root.choose-database(false); } }
+                Button { text: "Νέα…"; enabled: !root.busy; clicked => { root.choose-database(true); } }
+                if !root.default-database: Button { text: "Προεπιλεγμένη"; enabled: !root.busy; clicked => { root.open-default(); } }
+            }
+            Setting {
+                title: "Συμπίεση";
+                note: "Μικραίνει το αρχείο. Τα δεδομένα δεν αλλάζουν.";
+                Button { text: "Συμπίεση βάσης"; enabled: !root.busy && !root.no-database; clicked => { root.vacuum(); } }
+            }
+            if root.remembered: Setting {
+                title: "Αποθηκευμένος κωδικός";
+                note: "Σε αυτόν τον υπολογιστή η ανάκτηση γίνεται χωρίς κωδικό.";
+                Button { text: "Διαγραφή κωδικού"; enabled: !root.busy; clicked => { root.forget-password(); } }
+            }
+        }
+
+        Section {
+            title: "Εμφάνιση";
+            tone: 9;
+            Setting {
+                title: "Μέγεθος γραμμάτων";
+                note: "Αυτόματο: ανάλογα με την ανάλυση της οθόνης.";
+                ComboBox { width: 150px; accessible-label: "Μέγεθος γραμμάτων"; model: root.zooms; current-index <=> root.zoom; selected => { root.zoomed(self.current-index); } }
+            }
+        }
+
+        if root.has-company: Section {
+            title: "Οριστικές ενέργειες";
+            tone: 8;
+            Setting {
+                title: "Διαγραφή εταιρείας";
+                note: "Σβήνει από τη βάση όλα τα δεδομένα της. Δεν αναιρείται. Στο myDATA δεν αλλάζει τίποτα.";
+                Button { text: "Διαγραφή…"; enabled: !root.busy; clicked => { root.open-dialog(6); } }
+            }
+        }
+    }
+}

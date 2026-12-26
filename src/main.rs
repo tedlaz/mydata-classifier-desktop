@@ -35,6 +35,8 @@ const CREDIT: [&str; 5] = ["4", "5.1", "5.2", "11.4", "13.31"];
 const EDIT: i32 = 2;
 const UNLOCK: i32 = 3;
 const CREATE_USER: i32 = 4;
+/// Κλείσιμο υπολοίπων πολλών συναλλασσομένων.
+const CLOSING: i32 = 7;
 const FETCH: i32 = 5;
 const DELETE: i32 = 6;
 const NO_XML: &str = "Δεν υπάρχει αποθηκευμένο XML (τοπική εγγραφή του mydata-classifier).";
@@ -79,6 +81,10 @@ struct View {
     accounts: Vec<reports::Account>,
     /// ΑΦΜ των γραμμών στους Πελάτες ή Προμηθευτές.
     parties: Vec<String>,
+    /// Από πού ξεκινά η επιλογή με Shift.
+    anchor: usize,
+    /// ΑΦΜ και υπόλοιπα (σε λεπτά) που δείχνει ο διάλογος κλεισίματος.
+    closing: Vec<(String, i64)>,
 }
 
 impl State {
@@ -278,14 +284,13 @@ fn reload(ui: &AppWindow, state: &State, view: &mut View) -> Result<(), String> 
         _ => {
             let path = db::path(&state.conn);
             ui.set_default_database(db::same_file(&path, &db::default_path()));
-            let entry = |label: &str, value: &str| Field { label: label.into(), value: value.into() };
-            ui.set_info(model(vec![
-                entry("Εταιρεία", &company.name),
-                entry("ΑΦΜ", &company.vat),
-                entry("Περιβάλλον", if company.prod { "Παραγωγικό" } else { "Δοκιμαστικό" }),
-                entry("Δηλώσεις ΦΠΑ", if company.quarterly { "Τριμηνιαίες" } else { "Μηνιαίες" }),
-                entry("Αρχείο βάσης", &path.display().to_string()),
-            ]));
+            ui.set_settings(Settings {
+                company: company.name.into(),
+                vat: company.vat.into(),
+                prod: company.prod,
+                quarterly: company.quarterly,
+                database: path.display().to_string().into(),
+            });
             Ok(())
         }
     }
@@ -840,13 +845,82 @@ fn reload_balances(ui: &AppWindow, state: &State, view: &mut View, company: &Com
         balance: cents(b.balance()),
         side: side(b.balance()),
         both: b.both,
+        due: cents(b.due.abs()),
+        due_side: side(b.due),
+        marked: false,
     };
     let kept = usize::try_from(ui.get_party_selected()).ok().and_then(|i| view.parties.get(i)).cloned();
+    // Από το view: μετά από αλλαγή εταιρείας είναι κενό, και η παλιά επιλογή δεν μεταφέρεται.
+    let marked: Vec<String> = view.parties.iter().zip(ui.get_party_rows().iter()).filter(|(_, r)| r.marked).map(|(v, _)| v.clone()).collect();
     ui.set_party_total(row(&format!("Σύνολα ({})", rows.len()), &total));
     ui.set_party_rows(model(rows.iter().map(|(name, b)| row(name, b)).collect()));
     view.parties = rows.into_iter().map(|(_, b)| b.vat).collect();
-    ui.set_party_selected(kept.and_then(|k| view.parties.iter().position(|v| *v == k)).map_or(-1, |i| i as i32));
+    let selected = kept.and_then(|k| view.parties.iter().position(|v| *v == k));
+    view.anchor = selected.unwrap_or(0);
+    ui.set_party_selected(selected.map_or(-1, |i| i as i32));
+    mark_parties(ui, &view.parties.iter().map(|v| selected.is_some() && marked.contains(v)).collect::<Vec<_>>());
     Ok(())
+}
+
+/// Η νέα επιλογή μετά από κλικ στη γραμμή `i`: μόνη της, με Ctrl προσθήκη ή αφαίρεση, με Shift όλες από την `anchor`.
+fn picked(mut marks: Vec<bool>, anchor: usize, i: usize, toggle: bool, range: bool) -> Vec<bool> {
+    if toggle && !range {
+        marks[i] = !marks[i];
+        return marks;
+    }
+    let (from, to) = if range { (anchor.min(i), anchor.max(i)) } else { (i, i) };
+    (0..marks.len()).map(|k| (from..=to).contains(&k)).collect()
+}
+
+fn mark_parties(ui: &AppWindow, marks: &[bool]) {
+    let rows = ui.get_party_rows();
+    let (mut count, mut open) = (0, 0);
+    for (i, (mut row, &marked)) in rows.iter().zip(marks).enumerate() {
+        count += i32::from(marked);
+        open += i32::from(marked && row.due_side != 0);
+        if row.marked != marked {
+            row.marked = marked;
+            rows.set_row_data(i, row);
+        }
+    }
+    ui.set_party_marked(count);
+    ui.set_party_open(open);
+}
+
+/// Σημερινά υπόλοιπα των επιλεγμένων, σε λεπτά με πρόσημο. Τα μηδενικά λείπουν.
+fn marked_dues(ui: &AppWindow) -> Vec<(String, i64)> {
+    let due = |r: PartyRow| {
+        let cents = (typed_amount(&r.due).ok()?? * 100.0).round() as i64;
+        Some((r.vat.into(), if r.due_side == 1 { cents } else { -cents }))
+    };
+    ui.get_party_rows().iter().filter(|r| r.marked && r.due_side != 0).filter_map(due).collect()
+}
+
+/// Τι θα καταχωρίσει ο διάλογος κλεισίματος.
+fn show_closing(ui: &AppWindow, view: &mut View) {
+    view.closing = marked_dues(ui);
+    let line = |label: &str, incoming: bool| {
+        let of: Vec<i64> = view.closing.iter().map(|d| d.1).filter(|d| (*d > 0) == incoming).collect();
+        Field { label: label.into(), value: format!("{} · {} €", of.len(), cents(of.iter().sum::<i64>().abs())).into() }
+    };
+    ui.set_closing(model(vec![line("Εισπράξεις", true), line("Πληρωμές", false)]));
+    ui.set_closing_count(view.closing.len() as i32);
+}
+
+/// Μία είσπραξη ή πληρωμή για κάθε επιλεγμένο, όλες με την ίδια ημερομηνία και μέσο.
+fn close_parties(ui: &AppWindow, shared: &Shared, view: &RefCell<View>) -> Result<usize, String> {
+    let view = &mut *view.borrow_mut();
+    if marked_dues(ui) != view.closing {
+        show_closing(ui, view);
+        return Err("Τα υπόλοιπα άλλαξαν στο μεταξύ. Έλεγξε τα νέα ποσά.".into());
+    }
+    let date = parse_date(&ui.get_closing_date()).ok_or("Δώσε έγκυρη ημερομηνία (ηη/μμ/εεεε).")?;
+    let method = payment_means().get(ui.get_closing_method().max(0) as usize).ok_or("Διάλεξε μέσο.")?.0;
+    let payments: Vec<_> = view.closing.iter().map(|(vat, due)| ledger::Payment {
+        vat: vat.clone(), date, incoming: *due > 0, method: method.into(), amount: due.abs() as f64 / 100.0, ..Default::default()
+    }).collect();
+    ledger::save_all(&shared.borrow().conn, view.company, &payments)?;
+    Ok(payments.len())
 }
 
 /// Επιλογές του χρήστη για ένα παραστατικό: πρώτη «ό,τι γράφει».
@@ -1136,6 +1210,19 @@ fn open_party(shared: &Shared, company: i64, vat: &str) -> Result<(), String> {
     w.invoke_changed();
     w.show().map_err(|e| e.to_string())?;
     fit(&w, false);
+    Ok(())
+}
+
+/// Η καρτέλα με έτοιμη φόρμα είσπραξης ή πληρωμής για όλο το υπόλοιπο.
+fn settle(shared: &Shared, company: i64, row: &PartyRow) -> Result<(), String> {
+    open_party(shared, company, &row.vat)?;
+    let w = shared.borrow().parties.iter().find(|(k, _)| k.0 == company && k.1 == row.vat.as_str()).map(|(_, w)| w.clone_strong());
+    // Φόρμα που είναι ήδη ανοιχτή δεν χάνεται.
+    let Some(w) = w.filter(|w| !w.get_form_open() && row.due_side != 0) else { return Ok(()) };
+    w.set_selected(-1); // όχι για ένα μόνο παραστατικό
+    w.invoke_picked();
+    w.invoke_edit_payment(row.due_side);
+    w.set_form(PaymentForm { amount: row.due.clone(), ..w.get_form() });
     Ok(())
 }
 
@@ -1609,22 +1696,58 @@ fn remember_database(conn: &Connection) {
     write_layout("database", db::path(conn).to_string_lossy().as_ref().into());
 }
 
-/// Παράθυρο μεγαλύτερο από την οθόνη (π.χ. 1360×768, ή κλίμακα 125%): μεγιστοποιείται, αλλιώς μικραίνει ώστε να χωρά ολόκληρο.
+/// Μεγέθυνση πάνω από την κλίμακα του συστήματος. Η πρώτη επιλογή, 0, είναι η αυτόματη.
+const ZOOMS: [f32; 7] = [0.0, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+
+fn saved_zoom() -> f32 {
+    layout()["zoom"].as_f64().map(|v| v as f32).filter(|v| ZOOMS.contains(v)).unwrap_or(0.0)
+}
+
+/// `screen`: η οθόνη σε λογικά pixel. Αυτόματα: όσο μεγαλύτερη είναι από 1920×1080, ώστε τα γράμματα να πιάνουν το ίδιο
+/// μέρος της. Ποτέ τόσο που το μικρότερο κύριο παράθυρο (900×480 και η μπάρα του) να μη χωρά.
+fn zoom(chosen: f32, screen: (f32, f32)) -> f32 {
+    let automatic = ((screen.0 / 1920.0).min(screen.1 / 1080.0) * 10.0).round() / 10.0;
+    let most = (screen.0 / 900.0).min(screen.1 / 560.0).clamp(1.0, 2.0);
+    if chosen > 0.0 { chosen } else { automatic }.clamp(1.0, most)
+}
+
+/// Μέγεθος γραμμάτων και, αν το παράθυρο δεν είναι μεγιστοποιημένο, μέγεθος και θέση ώστε να χωρά ολόκληρο στην οθόνη
+/// (π.χ. 1360×768, ή κλίμακα 125%). `maximize`: αν δεν χωρά, μεγιστοποιείται.
 fn fit<W: ComponentHandle + 'static>(w: &W, maximize: bool) {
-    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+    // Αλλαγή κλίμακας του συστήματος ή άλλη οθόνη: το Slint ξεχνά τη μεγέθυνση. Το μέγεθος το ορίζει το σύστημα.
+    // ponytail: οθόνη με ίδια κλίμακα και άλλη ανάλυση δεν ειδοποιεί· εκεί η μεγέθυνση αλλάζει στο επόμενο άνοιγμα.
+    let weak = w.as_weak();
+    w.window().on_winit_window_event(move |_, event| {
+        if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
+            let weak = weak.clone();
+            let _ = slint::spawn_local(async move {
+                let Some(w) = weak.upgrade() else { return };
+                if let Ok(native) = w.window().winit_window().await {
+                    rescale(w.window(), &native);
+                }
+            });
+        }
+        EventResult::Propagate
+    });
     let weak = w.as_weak();
     let _ = slint::spawn_local(async move {
         let Some(w) = weak.upgrade() else { return };
         let Ok(native) = w.window().winit_window().await else { return };
+        let ratio = rescale(w.window(), &native);
+        if native.is_maximized() {
+            return;
+        }
         let Some(monitor) = native.current_monitor().or_else(|| native.primary_monitor()) else { return };
         // ponytail: το winit δεν δίνει τον ελεύθερο χώρο· 48px είναι η γραμμή εργασιών των Windows, κάτω.
         let bar = (48.0 * native.scale_factor()) as u32;
         let (room, outer, inner) = (monitor.size(), native.outer_size(), native.inner_size());
-        let (width, height) = fitted((outer.width, outer.height), (room.width, room.height.saturating_sub(bar)));
-        if maximize && (width, height) != (outer.width, outer.height) {
+        let frame = (outer.width - inner.width, outer.height - inner.height);
+        let wanted = ((inner.width as f32 * ratio).round() as u32 + frame.0, (inner.height as f32 * ratio).round() as u32 + frame.1);
+        let (width, height) = fitted(wanted, (room.width, room.height.saturating_sub(bar)));
+        if maximize && (width, height) != wanted {
             return w.window().set_maximized(true);
         }
-        let frame = (outer.width - inner.width, outer.height - inner.height);
         if (width, height) != (outer.width, outer.height) {
             w.window().set_size(slint::PhysicalSize::new(width.saturating_sub(frame.0), height.saturating_sub(frame.1)));
         }
@@ -1638,6 +1761,27 @@ fn fit<W: ComponentHandle + 'static>(w: &W, maximize: bool) {
             }
         }
     });
+}
+
+/// Η μεγέθυνση στο παράθυρο, χωρίς να αλλάξει το μέγεθός του. Δίνει πόσες φορές μεγάλωσαν τα περιεχόμενα.
+fn rescale(window: &slint::Window, native: &slint::winit_030::winit::window::Window) -> f32 {
+    use slint::platform::WindowEvent;
+    let Some(monitor) = native.current_monitor().or_else(|| native.primary_monitor()) else { return 1.0 };
+    if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
+        return 1.0; // την όρισε ρητά ο χρήστης
+    }
+    let (system, before, size) = (native.scale_factor() as f32, window.scale_factor(), native.inner_size());
+    let screen = (monitor.size().width as f32 / system, monitor.size().height as f32 / system);
+    let scale_factor = system * zoom(saved_zoom(), screen);
+    if (scale_factor - before).abs() < 0.001 {
+        return 1.0;
+    }
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+    if size.width > 0 && size.height > 0 {
+        window.dispatch_event(WindowEvent::Resized { size: slint::PhysicalSize::new(size.width, size.height).to_logical(scale_factor) });
+    }
+    window.request_redraw();
+    scale_factor / before
 }
 
 fn fitted(size: (u32, u32), room: (u32, u32)) -> (u32, u32) {
@@ -1738,6 +1882,63 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
     ui.on_open_party(move |vat| {
         if let Err(e) = open_party(&st, v.borrow().company, &vat) {
             say(&weak.unwrap(), &e, true);
+        }
+    });
+
+    let (weak, st, v) = (ui.as_weak(), state.clone(), view.clone());
+    ui.on_settle_party(move |row| {
+        if let Err(e) = settle(&st, v.borrow().company, &row) {
+            say(&weak.unwrap(), &e, true);
+        }
+    });
+
+    let (weak, v) = (ui.as_weak(), view.clone());
+    ui.on_pick_party(move |i, toggle, range| {
+        let (ui, v) = (weak.unwrap(), &mut *v.borrow_mut());
+        let marks: Vec<bool> = ui.get_party_rows().iter().map(|r| r.marked).collect();
+        let Some(at) = usize::try_from(i).ok().filter(|i| *i < marks.len()) else { return };
+        let marks = picked(marks, v.anchor, at, toggle, range);
+        if !range {
+            v.anchor = at;
+        }
+        // Το Ctrl μπορεί να αφαίρεσε την ίδια τη γραμμή.
+        let current = if marks[at] { Some(at) } else { marks.iter().position(|m| *m) };
+        ui.set_party_selected(current.map_or(-1, |i| i as i32));
+        mark_parties(&ui, &marks);
+    });
+
+    let weak = ui.as_weak();
+    ui.on_pick_all_parties(move || {
+        let ui = weak.unwrap();
+        let count = ui.get_party_rows().row_count();
+        if count > 0 {
+            ui.set_party_selected(ui.get_party_selected().max(0));
+            mark_parties(&ui, &vec![true; count]);
+        }
+    });
+
+    ui.set_payment_methods(model(payment_means().iter().map(|m| m.1.into()).collect()));
+    let (weak, v) = (ui.as_weak(), view.clone());
+    ui.on_open_closing(move || {
+        let ui = weak.unwrap();
+        show_closing(&ui, &mut v.borrow_mut());
+        ui.set_closing_date(Local::now().format("%d/%m/%Y").to_string().into());
+        ui.set_closing_method(0);
+        ui.set_form_error("".into());
+        ui.set_dialog(CLOSING);
+    });
+
+    let (weak, st, v) = (ui.as_weak(), state.clone(), view.clone());
+    ui.on_close_parties(move || {
+        let ui = weak.unwrap();
+        match close_parties(&ui, &st, &v) {
+            Ok(count) => {
+                ui.set_dialog(0);
+                reload_all(&st);
+                let text = if count == 1 { "Καταχωρίστηκε 1 κίνηση.".into() } else { format!("Καταχωρίστηκαν {count} κινήσεις.") };
+                say(&ui, &text, false);
+            }
+            Err(e) => ui.set_form_error(e.into()),
         }
     });
 
@@ -1937,6 +2138,22 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
     let weak = ui.as_weak();
     ui.on_open_default(move || weak.unwrap().invoke_open_database(db::default_path().to_string_lossy().as_ref().into(), false));
 
+    ui.set_zooms(model(ZOOMS.iter().map(|z| if *z == 0.0 { "Αυτόματο".into() } else { format!("{:.0}%", z * 100.0).into() }).collect()));
+    ui.set_zoom(ZOOMS.iter().position(|z| *z == saved_zoom()).unwrap_or(0) as i32);
+    let st = state.clone();
+    ui.on_zoomed(move |i| {
+        write_layout("zoom", ZOOMS.get(i.max(0) as usize).copied().unwrap_or(0.0).into());
+        let st = st.borrow();
+        st.windows.iter().for_each(|w| {
+            w.set_zoom(i);
+            fit(w, true);
+        });
+        st.lists.iter().for_each(|w| fit(w, false));
+        st.documents.iter().for_each(|(_, w)| fit(w, false));
+        st.parties.iter().for_each(|(_, w)| fit(w, false));
+        st.fetching.iter().for_each(|(_, w)| fit(w, false));
+    });
+
     let (weak, st) = (ui.as_weak(), state.clone());
     ui.on_vacuum(move || {
         let ui = weak.unwrap();
@@ -2047,6 +2264,19 @@ mod tests {
     }
 
     #[test]
+    fn letters_follow_the_screen() {
+        assert_eq!(zoom(0.0, (1920.0, 1080.0)), 1.0);
+        assert_eq!(zoom(0.0, (1360.0, 768.0)), 1.0);
+        assert_eq!(zoom(0.0, (2560.0, 1440.0)), 1.3);
+        assert_eq!(zoom(0.0, (3440.0, 1440.0)), 1.3);
+        assert_eq!(zoom(0.0, (3840.0, 2160.0)), 2.0);
+        assert_eq!(zoom(1.0, (3840.0, 2160.0)), 1.0);
+        assert_eq!(zoom(1.5, (2560.0, 1440.0)), 1.5);
+        // Το κύριο παράθυρο πρέπει να χωρά, αλλιώς η ρύθμιση δεν αλλάζει πίσω.
+        assert!(zoom(2.0, (1360.0, 768.0)) * 560.0 <= 768.0 && zoom(2.0, (800.0, 500.0)) == 1.0);
+    }
+
+    #[test]
     fn layout_file() {
         let read = |s: &str| saved_columns(&serde_json::from_str(s).unwrap(), 4);
         assert_eq!(read(r#"{"columns":[82,0,120.5,0]}"#), Some(vec![82.0, 0.0, 120.5, 0.0]));
@@ -2135,7 +2365,70 @@ mod tests {
         assert_eq!(w.get_form().amount, ""); // καλύφθηκε
         w.invoke_save_payment();
         assert_eq!(w.get_form_error(), "Γράψε το ποσό.");
+        // Εξόφληση από τη λίστα: όλο το υπόλοιπο, χωρίς σύνδεση με παραστατικό· ανοιχτή φόρμα δεν αλλάζει.
+        let due = |due: &str, due_side| PartyRow { vat: "A".into(), due: due.into(), due_side, ..Default::default() };
+        settle(&shared, id, &due("9,00", 1)).unwrap();
+        assert_eq!(w.get_form().amount, "");
+        w.set_form_open(false);
+        w.invoke_set_method(0); // το δεύτερο ξανά επί πιστώσει
+        pick(1);
+        w.invoke_set_method(0);
+        assert_eq!(w.get_balance(), "-124,00");
+        settle(&shared, id, &due("124,00", 2)).unwrap();
+        let form = w.get_form();
+        assert_eq!((form.amount.as_str(), form.linked, form.incoming, w.get_form_open()), ("124,00", false, false, true));
+        w.invoke_save_payment();
+        assert_eq!(w.get_balance(), "0,00");
+
+        // Πολλοί μαζί από τη λίστα: ο Α είναι εξοφλημένος, στον Β οφείλουμε, ο Γ μας οφείλει.
+        for (mark, kind, vat) in [("3", "expense", "B"), ("4", "income", "C")] {
+            shared.borrow().conn.execute(
+                "INSERT INTO documents (company_id, mark, kind, invoice_type, counterparty_vat, issue_date, total_gross, raw_xml, status) \
+                 VALUES (?, ?, ?, '1.1', ?, '2026-06-01', 1234.56, z('<invoice><paymentMethods><paymentMethodDetails><type>5</type></paymentMethodDetails></paymentMethods></invoice>'), 'confirmed')",
+                rusqlite::params![id, mark, kind, vat],
+            ).unwrap();
+        }
+        let ui = open_window(&shared, None).unwrap();
+        fill_companies(&ui, &shared.borrow(), id);
+        ui.set_page(6);
+        ui.invoke_reload();
+        ui.invoke_pick_all_parties();
+        assert_eq!((ui.get_party_marked(), ui.get_party_open()), (2, 1)); // προμηθευτές: Α, Β
+        ui.set_page(5);
+        ui.set_party_selected(-1);
+        ui.invoke_reload();
+        assert_eq!((ui.get_party_rows().row_count(), ui.get_party_marked()), (1, 0));
+        // Ο Β γίνεται και πελάτης, ώστε να μπουν και οι δύο κατευθύνσεις στην ίδια λίστα.
+        shared.borrow().conn.execute("INSERT INTO documents (company_id, mark, kind, invoice_type, counterparty_vat, issue_date, total_gross, status) VALUES (?, '5', 'income', '1.1', 'B', '2026-06-02', 10, 'confirmed')", [id]).unwrap();
+        ui.invoke_reload();
+        ui.invoke_pick_party(0, false, false);
+        ui.invoke_pick_party(1, true, false);
+        ui.invoke_open_closing();
+        let lines: Vec<_> = ui.get_closing().iter().map(|f| f.value.to_string()).collect();
+        assert_eq!(lines, ["1 · 1.234,56 €", "1 · 1.234,56 €"]);
+        // Άλλαξε ένα υπόλοιπο όσο ήταν ανοιχτός ο διάλογος: δεν καταχωρίζεται τίποτα.
+        ledger::save(&shared.borrow().conn, id, &ledger::Payment { vat: "C".into(), date: "2026-06-03".parse().unwrap(), incoming: true, method: "3".into(), amount: 34.56, ..Default::default() }).unwrap();
+        ui.invoke_reload();
+        ui.invoke_close_parties();
+        assert!(ui.get_form_error().contains("άλλαξαν") && ledger::payments(&shared.borrow().conn, id, Some("B")).unwrap().is_empty());
+        ui.set_closing_method(3);
+        ui.invoke_close_parties();
+        assert_eq!((ui.get_dialog(), ui.get_party_marked(), ui.get_party_open()), (0, 2, 0));
+        let of = |vat| ledger::payments(&shared.borrow().conn, id, Some(vat)).unwrap().pop().map(|p| (p.incoming, p.amount, p.method));
+        let means = payment_means()[3].0.to_string();
+        assert_eq!((of("B"), of("C")), (Some((false, 1234.56, means.clone())), Some((true, 1200.0, means))));
         assert!(pdf::party(&w, "Όλα τα έτη", "").finish().unwrap().starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn multiple_selection() {
+        let on = |marks: Vec<bool>| marks.iter().enumerate().filter(|(_, m)| **m).map(|(i, _)| i).collect::<Vec<_>>();
+        let marks = vec![false, true, false, true, false];
+        assert_eq!(on(picked(marks.clone(), 1, 2, false, false)), [2]);
+        assert_eq!(on(picked(marks.clone(), 1, 2, true, false)), [1, 2, 3]);
+        assert_eq!(on(picked(marks.clone(), 1, 1, true, false)), [3]);
+        assert_eq!(on(picked(marks.clone(), 4, 2, false, true)), [2, 3, 4]);
+        assert_eq!(on(picked(marks, 1, 2, true, true)), [1, 2]);
     }
 
     #[test]
