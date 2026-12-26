@@ -457,6 +457,13 @@ fn upsert(tx: &Transaction, company: i64, kind: Kind, d: &Doc, now: &str) -> Res
     .map_err(sql)
 }
 
+/// Εγγραφές που ζητήθηκαν μεμονωμένα (ένα MARK): μόνο στον κουβά, το βιβλίο δεν αλλάζει.
+pub fn keep(conn: &mut Connection, company: i64, records: &[Record]) -> Result<()> {
+    let tx = conn.transaction().map_err(sql)?;
+    archive_sync(&tx, company, records, &Utc::now().format("%Y-%m-%dT%H:%M:%S+00:00").to_string())?;
+    tx.commit().map_err(sql)
+}
+
 /// Μεταφορά του db.archive_sync: myDATA = documents + κουβάς, κάθε εγγραφή ακριβώς μία φορά.
 fn archive_sync(tx: &Transaction, company: i64, records: &[Record], now: &str) -> Result<()> {
     for r in records {

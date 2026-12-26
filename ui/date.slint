@@ -91,7 +91,7 @@ export component DateField inherits Rectangle {
         Rectangle {
             background: Palette.background;
             border-width: 1px;
-            border-color: Palette.border;
+            border-color: Tone.line;
             border-radius: 6px;
             scope := FocusScope {
                 init => { self.focus(); }
@@ -129,7 +129,7 @@ export component DateField inherits Rectangle {
                             width: 34px;
                             height: 30px;
                             border-radius: 4px;
-                            background: chosen ? Palette.accent-background : pick-area.has-hover ? Palette.control-background : transparent;
+                            background: chosen ? Tone.pick : pick-area.has-hover ? Palette.control-background : transparent;
                             border-width: day.date == root.cursor && !chosen ? 1px : 0px;
                             border-color: Palette.foreground;
                             accessible-role: button;
@@ -141,7 +141,7 @@ export component DateField inherits Rectangle {
                                 text: day.label;
                                 opacity: day.inside ? 1 : 0.4;
                                 font-weight: day.date == Calendar.move("", 0, 0) ? 800 : 400;
-                                color: chosen ? Palette.accent-foreground : day.date == Calendar.move("", 0, 0) ? Tone.ink(3) : Palette.foreground;
+                                color: chosen ? Palette.foreground : day.date == Calendar.move("", 0, 0) ? Tone.ink(3) : Palette.foreground;
                             }
                         }
                     }

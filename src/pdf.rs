@@ -21,11 +21,17 @@ const INK: u32 = 0x1c2333;
 pub const MUTED: u32 = 0x5f6778;
 pub const RULE: u32 = 0xdfe2ea;
 const HEAD: u32 = 0xeef0f6;
-/// Τα χρώματα του Tone.print (common.slint).
-const TONES: [u32; 9] = [0x3c4658, 0x0b7a52, 0xb8461a, 0x2563a8, 0x6a3fd1, 0x8f5a00, 0x3540c4, 0x8a2fb0, 0xb3261e];
+/// Τα χρώματα των Tone.print και Tone.pastel (common.slint).
+const TONES: [u32; 11] = [0x566070, 0x386a56, 0x985839, 0x456a93, 0x715c9d, 0x7d5f22, 0x575f9c, 0x81558b, 0xa24b52, 0x366e73, 0x925176];
+const PASTELS: [u32; 11] = [0xdfe3ea, 0xcbe2d7, 0xf3d9cc, 0xcfdff0, 0xdfd6f0, 0xf3e6c4, 0xd6daf2, 0xe8d6ec, 0xf4d3d4, 0xcae3e5, 0xf1d6e4];
 
 pub fn tone(t: i32) -> u32 {
     TONES.get(t as usize).copied().unwrap_or(TONES[0])
+}
+
+/// Το γέμισμα ενός χρώματος του tone.
+fn pastel(c: u32) -> u32 {
+    PASTELS[TONES.iter().position(|&t| t == c).unwrap_or(0)]
 }
 
 /// Το χρώμα αραιωμένο σε λευκό.
@@ -543,8 +549,8 @@ fn agreement_table(d: &mut Doc, title: &str, noun: &str, book: u32, a: &Agreemen
     let verdict = if empty { String::new() } else if a.ok { "Συμφωνεί".into() } else { format!("Διαφορά {}", a.difference) };
     let half = n.div_ceil(2);
     let band = Row {
-        cells: vec![Cell { cols: 1 + n - half, ..cell(vec![span(title, BOLD, 11.0, 0xffffff)]) }, Cell { cols: half, ..number(verdict, BOLD, 10.0, 0xffffff) }],
-        fill: Some(book),
+        cells: vec![Cell { cols: 1 + n - half, ..cell(vec![span(title, BOLD, 11.0, INK)]) }, Cell { cols: half, ..number(verdict, BOLD, 10.0, INK) }],
+        fill: Some(pastel(book)),
         pad: 4.0,
         ..Default::default()
     };

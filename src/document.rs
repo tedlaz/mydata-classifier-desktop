@@ -6,7 +6,7 @@ use slint::Model;
 
 use crate::mydata::text;
 use crate::names::{self, Names, find};
-use crate::{Field, Node, Paper, PaperLine, Party, Rate, Tag, model, money, number};
+use crate::{GridCell, GridRow, Field, Node, Paper, PaperLine, Party, Rate, Tag, model, money, number};
 
 fn coded(names: Names, code: &str) -> String {
     match find(names, code) {
@@ -75,6 +75,11 @@ const LINE_TAXES: [(&str, &str, &str, Names); 5] = [
 /// Το παραστατικό όπως θα τυπωνόταν. `cls_json`: ο ισχύων χαρακτηρισμός της βάσης, μαζί με τον τοπικό του mydata-classifier.
 /// `own`: το ΑΦΜ της εταιρείας.
 pub fn paper(xml: &str, cls_json: &str, own: &str, name: impl Fn(&str) -> String) -> Result<Paper, String> {
+    paper_split(xml, cls_json, own, name, "\n")
+}
+
+/// `split`: ανάμεσα σε όσα στο χαρτί πιάνουν δική τους σειρά το καθένα.
+pub fn paper_split(xml: &str, cls_json: &str, own: &str, name: impl Fn(&str) -> String, split: &str) -> Result<Paper, String> {
     let doc = Document::parse(xml).map_err(|e| e.to_string())?;
     let inv = doc.root_element();
     let head = |tag: &str| text(inv, &["invoiceHeader", tag]);
@@ -91,7 +96,7 @@ pub fn paper(xml: &str, cls_json: &str, own: &str, name: impl Fn(&str) -> String
             name: nonempty(get(&["name"])).or_else(|| nonempty(vat.clone()).map(|v| name(&v))).unwrap_or_default().into(),
             own: !vat.is_empty() && vat == own,
             vat: vat.into(),
-            address: lines.into_iter().flatten().collect::<Vec<_>>().join("\n").into(),
+            address: lines.into_iter().flatten().collect::<Vec<_>>().join(split).into(),
         }
     };
 
@@ -104,7 +109,7 @@ pub fn paper(xml: &str, cls_json: &str, own: &str, name: impl Fn(&str) -> String
         let mode = nonempty(get("transaction_mode").to_string()).map(|m| format!("Κατάσταση συναλλαγής: {}", coded(names::TRANSACTION_MODES, &m)));
         // Οι κωδικοί Φ2 (VAT_…) έχουν το χρώμα του ΦΠΑ.
         let tone = if mode.is_some() { 8 } else if kind.starts_with("VAT") { 3 } else { 6 };
-        tag(kind, body.into_iter().chain([mode]).flatten().collect::<Vec<_>>().join("\n"), amount, tone)
+        tag(kind, body.into_iter().chain([mode]).flatten().collect::<Vec<_>>().join(split), amount, tone)
     };
     let mut sums: Vec<(&Value, Option<f64>)> = vec![];
     for e in &cls {
@@ -149,7 +154,7 @@ pub fn paper(xml: &str, cls_json: &str, own: &str, name: impl Fn(&str) -> String
         lines.push(PaperLine {
             number: get("lineNumber").into(),
             code: get("itemCode").into(),
-            description: [get("itemDescr"), get("lineComments")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n").into(),
+            description: [get("itemDescr"), get("lineComments")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(split).into(),
             quantity: get("quantity").replace('.', ",").into(),
             unit: find(names::UNITS, &get("measurementUnit")).unwrap_or_default().into(),
             // Το myDATA δεν έχει τιμή μονάδας· βγαίνει από την καθαρή αξία (μετά την έκπτωση).
@@ -208,7 +213,7 @@ pub fn paper(xml: &str, cls_json: &str, own: &str, name: impl Fn(&str) -> String
             "paymentMethodDetails" => {
                 let method = find(names::PAYMENT_METHODS, &get("type")).map(String::from).unwrap_or_else(|| get("type"));
                 let tip = Some(number_of(n, "tipAmount")).filter(|t| *t != 0.0).map(|t| format!("Φιλοδώρημα {}", money(t)));
-                let more = [nonempty(get("paymentMethodInfo")), tip].into_iter().flatten().collect::<Vec<_>>().join("\n");
+                let more = [nonempty(get("paymentMethodInfo")), tip].into_iter().flatten().collect::<Vec<_>>().join(split);
                 payments.push(tag(method, more, Some(number_of(n, "amount")), 9));
             }
             "taxes" => {
@@ -216,7 +221,7 @@ pub fn paper(xml: &str, cls_json: &str, own: &str, name: impl Fn(&str) -> String
                 let category = coded(tax_categories(&kind), &get("taxCategory"));
                 let on = Some(number_of(n, "underlyingValue")).filter(|v| *v != 0.0).map(|v| format!("επί {}", money(v)));
                 let kind = find(names::TAX_TYPES, &kind).map(String::from).unwrap_or(kind);
-                taxes.push(tag(kind, [nonempty(category), on].into_iter().flatten().collect::<Vec<_>>().join("\n"), Some(number_of(n, "taxAmount")), 5));
+                taxes.push(tag(kind, [nonempty(category), on].into_iter().flatten().collect::<Vec<_>>().join(split), Some(number_of(n, "taxAmount")), 5));
             }
             _ => {}
         }
@@ -314,9 +319,26 @@ fn tax_categories(kind: &str) -> Names {
     }
 }
 
-/// Κάθε πεδίο του XML με ελληνική ετικέτα και την περιγραφή του κωδικού του.
+/// Χρώμα (Tone) κάθε ομάδας στοιχείων· τα υπόλοιπα παίρνουν της ομάδας όπου ανήκουν.
+fn group_tone(tag: &str) -> Option<i32> {
+    Some(match tag {
+        "issuer" => 3,
+        "counterpart" => 7,
+        "invoiceHeader" => 4,
+        "otherDeliveryNoteHeader" | "otherTransportDetails" => 10,
+        "paymentMethods" => 9,
+        "invoiceDetails" => 2,
+        "taxesTotals" => 5,
+        "invoiceSummary" => 1,
+        t if t.contains("lassification") && !t.starts_with("classification") => 6,
+        _ => return None,
+    })
+}
+
+/// Κάθε πεδίο του XML με ελληνική ετικέτα και την περιγραφή του κωδικού του, σε χρωματιστές ομάδες (βάθος 0). Όσα το
+/// XML έχει έξω από ομάδα (UID, ΜΑΡΚ…) μαζεύονται στην πρώτη, «Ταυτότητα».
 pub fn tree(xml: &str) -> Vec<Node> {
-    fn walk(n: Xml, depth: i32, out: &mut Vec<Node>) {
+    fn walk(n: Xml, depth: i32, tone: i32, out: &mut Vec<Node>) {
         for c in n.children().filter(|c| c.is_element()) {
             let tag = c.tag_name().name();
             let value = c.text().unwrap_or("").trim();
@@ -342,18 +364,88 @@ pub fn tree(xml: &str) -> Vec<Node> {
                 _ => &[],
             };
             let mut label = find(names::LABELS, tag).unwrap_or(tag).to_string();
-            if tag == "invoiceDetails" {
+            if ["invoiceDetails", "invoicesExpensesClassificationDetails", "invoicesIncomeClassificationDetails"].contains(&tag) {
                 label = format!("{label} {}", text(c, &["lineNumber"]));
             }
-            out.push(Node { depth, label: label.into(), value: coded(codes, value).into() });
-            walk(c, depth + 1, out);
+            let tone = group_tone(tag).unwrap_or(tone);
+            out.push(Node { depth, label: label.trim_end().into(), value: coded(codes, value).into(), tone, diff: false });
+            walk(c, depth + 1, tone, out);
         }
     }
     let mut out = vec![];
     if let Ok(doc) = Document::parse(xml) {
-        walk(doc.root_element(), 0, &mut out);
+        walk(doc.root_element(), 0, 0, &mut out);
     }
-    out
+    let loose = |i: usize| out[i].depth == 0 && out.get(i + 1).is_none_or(|n| n.depth == 0);
+    let (single, groups): (Vec<_>, Vec<_>) = (0..out.len()).partition(|&i| loose(i));
+    let head = (!single.is_empty()).then(|| Node { label: "Ταυτότητα".into(), ..Default::default() });
+    let single = single.into_iter().map(|i| Node { depth: 1, ..out[i].clone() });
+    head.into_iter().chain(single).chain(groups.into_iter().map(|i| out[i].clone())).collect()
+}
+
+/// Τα στοιχεία του `tree` σε πυκνό πλέγμα έξι θέσεων: επικεφαλίδα, εκδότης και λήπτης δίπλα δίπλα, και οι άλλες ομάδες
+/// με όσα χωρά κάθε σειρά. Μακριές τιμές πιάνουν μισή ή ολόκληρη σειρά, ώστε να μην κόβονται.
+pub fn grid(nodes: &[Node]) -> Vec<GridRow> {
+    const WIDTH: i32 = 6;
+    let mut groups: Vec<&[Node]> = nodes.chunk_by(|_, next| next.depth > 0).collect();
+    let is = |g: &[Node], tag: &str| g[0].label == find(names::LABELS, tag).unwrap_or(tag) && g[0].depth == 0;
+    let (issuer, receiver) = (groups.iter().position(|g| is(g, "issuer")), groups.iter().position(|g| is(g, "counterpart")));
+    if let (Some(i), Some(h)) = (issuer, groups.iter().position(|g| is(g, "invoiceHeader")))
+        && i < h
+    {
+        // Πρώτα τι παραστατικό είναι, μετά ποιος και σε ποιον, και μετά τα υπόλοιπα.
+        let head = groups.remove(h);
+        let parties: Vec<_> = if receiver == Some(i + 1) { groups.drain(i..i + 2).collect() } else { vec![groups.remove(i)] };
+        let at = i - groups[..i].iter().rev().take_while(|g| g[0].depth == 0).count();
+        groups.splice(at..at, std::iter::once(head).chain(parties));
+    }
+    let cell = |n: &Node, span: i32| GridCell { label: n.label.clone(), value: n.value.clone(), tone: n.tone, head: n.depth <= 0, title: n.depth < 0, at: 0, span };
+    let filler = |tone, span| GridCell { tone, span, ..Default::default() };
+    let mut out: Vec<Vec<GridCell>> = vec![];
+    let mut skip = false;
+    for (i, g) in groups.iter().enumerate() {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        if let Some(other) = groups.get(i + 1).filter(|o| is(g, "issuer") && is(o, "counterpart")) {
+            skip = true;
+            for r in 0..g.len().max(other.len()) {
+                out.push([*g, *other].iter().map(|side| side.get(r).map_or(filler(side[0].tone, WIDTH / 2), |n| cell(n, WIDTH / 2))).collect());
+            }
+            continue;
+        }
+        out.push(vec![cell(&g[0], WIDTH)]);
+        let mut row: Vec<GridCell> = vec![];
+        let mut used = 0;
+        for n in &g[1..] {
+            let sub = n.value.is_empty();
+            let span = match n.label.chars().count() + n.value.chars().count() {
+                _ if sub => 2,
+                0..=42 => 2,
+                43..=68 => 3,
+                _ => WIDTH,
+            };
+            // Κάθε υποομάδα (π.χ. ένας χαρακτηρισμός) ξεκινά δική της σειρά.
+            if used > 0 && (sub || used + span > WIDTH) {
+                row.push(filler(g[0].tone, WIDTH - used));
+                out.push(std::mem::take(&mut row));
+                used = 0;
+            }
+            row.push(cell(n, span));
+            used += span;
+        }
+        if used > 0 {
+            row.push(filler(g[0].tone, WIDTH - used));
+            out.push(row);
+        }
+    }
+    let mut at = 0;
+    let mut place = |mut c: GridCell| {
+        c.at = at;
+        at = (at + c.span) % WIDTH;
+        c
+    };
+    out.into_iter().map(|cells| GridRow { cells: crate::model(cells.into_iter().filter(|c| c.span > 0).map(&mut place).collect()) }).collect()
 }
 
 /// Μία ετικέτα ανά γραμμή, με εσοχές. Αλλάζει μόνο τα κενά ανάμεσα στις ετικέτες.
@@ -413,6 +505,17 @@ mod tests {
         let nodes = tree(XML);
         assert!(nodes.iter().any(|n| n.depth == 1 && n.label == "Χώρα" && n.value == "GR · Ελλάδα"));
         assert!(nodes.iter().any(|n| n.label == "Γραμμή 1"));
+        // Κάθε ομάδα με το χρώμα της, και το ΜΑΡΚ, που είναι έξω από ομάδα, στην πρώτη.
+        let groups: Vec<_> = nodes.iter().filter(|n| n.depth == 0).map(|n| (n.label.as_str(), n.tone)).collect();
+        assert_eq!(groups, [("Ταυτότητα", 0), ("Εκδότης", 3), ("Επικεφαλίδα", 4), ("Τρόποι πληρωμής", 9), ("Γραμμή 1", 2), ("Σύνοψη", 1)]);
+        assert_eq!((nodes[1].label.as_str(), nodes[1].depth), ("ΜΑΡΚ", 1));
+        // Στο πλέγμα: επικεφαλίδα πρώτη, εκδότης και λήπτης στην ίδια σειρά, και καμία τιμή δεν χάνεται.
+        let both = tree(&XML.replace("</issuer>", "</issuer><counterpart><vatNumber>7</vatNumber></counterpart>"));
+        let rows: Vec<Vec<_>> = grid(&both).iter().map(|r| r.cells.iter().collect()).collect();
+        let heads: Vec<_> = rows.iter().flatten().filter(|c| c.head).map(|c| (c.label.as_str(), c.at)).collect();
+        assert_eq!(heads[..4], [("Επικεφαλίδα", 0), ("Εκδότης", 0), ("Λήπτης", 3), ("Ταυτότητα", 0)]);
+        assert!(rows.iter().all(|r| r.iter().map(|c| c.span).sum::<i32>() == 6));
+        assert_eq!(rows.iter().flatten().filter(|c| !c.label.is_empty()).count(), both.len());
     }
 
     #[test]

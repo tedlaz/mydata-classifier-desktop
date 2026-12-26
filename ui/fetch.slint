@@ -1,5 +1,5 @@
 import { Button, Palette, Spinner } from "std-widgets.slint";
-import { Card, Field, FieldList, Tone } from "common.slint";
+import { Card, Field, FieldList, FillButton, Tone } from "common.slint";
 import { DateField } from "date.slint";
 
 // Ανάκτηση παραστατικών: αρχική λήψη ή νέα από το τελευταίο MARK, και παλαιότερη περίοδος.
@@ -54,8 +54,8 @@ export component FetchWindow inherits Window {
         HorizontalLayout {
             spacing: 8px;
             alignment: start;
-            Button { text: root.ready ? "Νέα παραστατικά" : "Αρχική λήψη"; primary: !root.past; enabled: !root.busy; clicked => { root.past = false; } }
-            Button { text: "Παλαιότερη περίοδος"; primary: root.past; enabled: !root.busy && (root.ready || root.has-documents); clicked => { root.past = true; } }
+            FillButton { text: root.ready ? "Νέα παραστατικά" : "Αρχική λήψη"; primary: !root.past; enabled: !root.busy; clicked => { root.past = false; } }
+            FillButton { text: "Παλαιότερη περίοδος"; primary: root.past; enabled: !root.busy && (root.ready || root.has-documents); clicked => { root.past = true; } }
         }
         Card {
             vertical-stretch: 1;
@@ -87,9 +87,8 @@ export component FetchWindow inherits Window {
                 }
                 HorizontalLayout {
                     alignment: start;
-                    Button {
+                    FillButton {
                         text: root.past ? "Ανάκτηση περιόδου" : root.ready ? "Λήψη νέων παραστατικών" : "Αρχική λήψη έως σήμερα";
-                        primary: true;
                         enabled: !root.busy;
                         clicked => { root.run(); }
                     }

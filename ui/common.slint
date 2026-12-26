@@ -13,18 +13,30 @@ export struct Field { label: string, value: string }
 // 8 πιστωτικά / αρνητικά, 0 ουδέτερο
 export global Tone {
     property <bool> dark: Palette.color-scheme == ColorScheme.dark;
-    out property <color> on-ink: dark ? #101010 : #ffffff;
+    // Γράμματα πάνω σε fill, και πάνω σε pastel στο χαρτί.
+    out property <color> on-fill: dark ? #f2f2f2 : #2b3240;
+    // Περιγράμματα και διαχωριστικές.
+    out property <color> line: dark ? #ffffff24 : #0000002e;
+    // Επιλεγμένη γραμμή (με Palette.foreground) και επιλεγμένο κείμενο.
+    out property <color> pick: dark ? #33455a : #e1ebf6;
+    out property <color> mark: dark ? #56749a : #b5cde8;
     // Στο χαρτί: πάντα σκούρο σε λευκό. 9 πληρωμές, 10 διακίνηση.
     public pure function print(tone: int) -> color {
-        tone == 1 ? #0b7a52 : tone == 2 ? #b8461a : tone == 3 ? #2563a8 : tone == 4 ? #6a3fd1 : tone == 5 ? #8f5a00
-            : tone == 6 ? #3540c4 : tone == 7 ? #8a2fb0 : tone == 8 ? #b3261e : tone == 9 ? #0f6f78 : tone == 10 ? #a02468 : #3c4658
+        tone == 1 ? #386a56 : tone == 2 ? #985839 : tone == 3 ? #456a93 : tone == 4 ? #715c9d : tone == 5 ? #7d5f22
+            : tone == 6 ? #575f9c : tone == 7 ? #81558b : tone == 8 ? #a24b52 : tone == 9 ? #366e73 : tone == 10 ? #925176 : #566070
+    }
+    // Γέμισμα επικεφαλίδων στο χαρτί.
+    public pure function pastel(tone: int) -> color {
+        tone == 1 ? #cbe2d7 : tone == 2 ? #f3d9cc : tone == 3 ? #cfdff0 : tone == 4 ? #dfd6f0 : tone == 5 ? #f3e6c4
+            : tone == 6 ? #d6daf2 : tone == 7 ? #e8d6ec : tone == 8 ? #f4d3d4 : tone == 9 ? #cae3e5 : tone == 10 ? #f1d6e4 : #dfe3ea
     }
     public pure function ink(tone: int) -> color {
-        !dark ? (tone == 0 ? #5a5a5a : root.print(tone))
-            : tone == 1 ? #4fd1a0 : tone == 2 ? #ff9a6b : tone == 3 ? #8ab8f0 : tone == 4 ? #bba2ff : tone == 5 ? #f2c265
-            : tone == 6 ? #8a93ff : tone == 7 ? #d69aef : tone == 8 ? #ff99a4 : tone == 9 ? #6fcfd8 : #c0c0c0
+        !dark ? root.print(tone)
+            : tone == 1 ? #9ccdb8 : tone == 2 ? #e2b199 : tone == 3 ? #a9c4e2 : tone == 4 ? #c5b6e6 : tone == 5 ? #dfc88f
+            : tone == 6 ? #b1b8e6 : tone == 7 ? #d3b3dc : tone == 8 ? #e6a9ad : tone == 9 ? #9ccace : tone == 10 ? #e0b0c9 : #c0c4cc
     }
-    public pure function soft(tone: int) -> color { root.ink(tone).with-alpha(dark ? 0.18 : 0.11) }
+    public pure function fill(tone: int) -> color { dark ? root.ink(tone).with-alpha(0.32) : root.pastel(tone) }
+    public pure function soft(tone: int) -> color { dark ? root.ink(tone).with-alpha(0.16) : root.pastel(tone).with-alpha(0.55) }
 }
 
 export component Chip inherits Rectangle {
@@ -51,8 +63,8 @@ export component Cell inherits Text {
 export component Value inherits TextInput {
     read-only: true;
     color: Palette.foreground;
-    selection-background-color: Palette.selection-background;
-    selection-foreground-color: Palette.selection-foreground;
+    selection-background-color: Tone.mark;
+    selection-foreground-color: Palette.foreground;
 }
 
 // ΑΦΜ που ανοίγει την καρτέλα του συναλλασσομένου.
@@ -85,7 +97,7 @@ export component VatLink inherits Rectangle {
 
 export component Card inherits Rectangle {
     border-width: 1px;
-    border-color: Palette.border;
+    border-color: Tone.line;
     border-radius: 4px;
 }
 
@@ -102,16 +114,24 @@ export global Col {
 }
 
 // Ξεχωρίζει από τα υπόλοιπα κουμπιά.
-export component PdfButton inherits Rectangle {
+export component FillButton inherits Rectangle {
+    in property <string> text: "PDF…";
+    in property <string> label: root.text;
+    in property <int> tone: 3;
+    // Σε ομάδα επιλογών: γεμισμένο μόνο το επιλεγμένο.
+    in property <bool> primary: true;
     in property <bool> enabled: true;
     callback clicked();
-    width: 76px;
+    min-width: max(76px, name.preferred-width + 28px);
     height: 32px;
-    border-radius: 4px;
+    horizontal-stretch: 0;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: !root.primary ? Tone.line : Tone.ink(root.tone).with-alpha(touch.has-hover ? 0.9 : 0.45);
     opacity: root.enabled ? 1 : 0.4;
-    background: touch.pressed ? #a61b1b : touch.has-hover ? #e53935 : #d32f2f;
+    background: touch.pressed || (!root.primary && touch.has-hover) ? Tone.soft(root.tone) : root.primary ? Tone.fill(root.tone) : Palette.control-background;
     accessible-role: button;
-    accessible-label: "Αποθήκευση σε PDF";
+    accessible-label: root.label;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
     touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
@@ -123,8 +143,8 @@ export component PdfButton inherits Rectangle {
             reject
         }
     }
-    Text { text: "PDF…"; color: white; font-weight: 700; }
-    if keys.has-focus: Rectangle { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; border-width: 2px; border-color: white; border-radius: 3px; }
+    name := Text { text: root.text; color: root.primary ? Tone.on-fill : Palette.foreground; font-weight: root.primary ? 700 : 400; }
+    if keys.has-focus: Rectangle { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; border-width: 2px; border-color: Palette.foreground; border-radius: 4px; }
 }
 
 component Head inherits Rectangle {
@@ -154,7 +174,7 @@ component Head inherits Rectangle {
         Rectangle {
             width: grip.has-hover || grip.pressed ? 3px : 1px;
             height: grip.has-hover || grip.pressed ? 100% : 50%;
-            background: grip.has-hover || grip.pressed ? Tone.ink(6) : Palette.border;
+            background: grip.has-hover || grip.pressed ? Tone.ink(6) : Tone.line;
         }
         grip := TouchArea {
             mouse-cursor: col-resize;
@@ -183,7 +203,7 @@ export component DocTable inherits Card {
     // Σε στενό παράθυρο μικραίνουν οι στήλες (όχι η κατάσταση, δεν θα χωρούσε) και μένει χώρος για την επωνυμία.
     // Το ορίζει το παράθυρο: από το δικό του πλάτος θα ήταν κύκλος.
     in property <bool> narrow;
-    pure function scale(column: int) -> float { root.narrow && column != 8 ? 0.8 : 1 }
+    pure function scale(column: int) -> float { !root.narrow || column == 8 ? 1 : column == 0 ? 0.92 : 0.8 }
     pure function wide(column: int) -> length { Col.w[column] * root.scale(column) }
 
     function pick(i: int) {
@@ -246,9 +266,9 @@ export component DocTable inherits Card {
             rows-view := ListView {
                 for row[i] in root.rows: Rectangle {
                     height: 28px;
-                    property <color> ink: root.selected == i ? Palette.accent-foreground : Palette.foreground;
+                    property <color> ink: Palette.foreground;
                     property <color> amount: row.credit && root.selected != i ? Tone.ink(8) : ink;
-                    background: root.selected == i ? Palette.accent-background : touch.has-hover ? Palette.control-background : mod(i, 2) == 1 ? Palette.alternate-background : transparent;
+                    background: root.selected == i ? Tone.pick : touch.has-hover ? Palette.control-background : mod(i, 2) == 1 ? Palette.alternate-background : transparent;
                     accessible-role: list-item;
                     accessible-label: row.date + " " + row.type + " " + row.number + " " + row.party + " σύνολο " + row.gross + " " + row.status;
                     accessible-item-selected: root.selected == i;
@@ -290,7 +310,7 @@ export component DocTable inherits Card {
                 }
             }
         }
-        Rectangle { height: 1px; background: Palette.border; }
+        Rectangle { height: 1px; background: Tone.line; }
         // Με x, όχι σε διάταξη: ακριβώς κάτω από τις στήλες όσο κι αν έχουν στενέψει.
         Rectangle {
             height: 32px;

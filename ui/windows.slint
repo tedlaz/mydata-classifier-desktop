@@ -1,10 +1,82 @@
 import { Button, ComboBox, ListView, Palette, ScrollView } from "std-widgets.slint";
-import { Card, Chip, Col, Tone, DocTable, Row, Totals, Value } from "common.slint";
+import { Card, Chip, Col, FillButton, Tone, DocTable, Row, Totals, Value } from "common.slint";
 import { Paper, PaperView } from "paper.slint";
 
-export struct Node { depth: int, label: string, value: string }
+// depth 0: επικεφαλίδα ομάδας, −1: τίτλος πάνω από ομάδες. tone: χρώμα της ομάδας. diff: διαφέρει από το αντίστοιχο
+// του δίπλα παραστατικού.
+export struct Node { depth: int, label: string, value: string, tone: int, diff: bool }
 
-component XmlView inherits Card {
+// Τα στοιχεία ενός XML σε χρωματιστές ομάδες, ένα ανά γραμμή, με εσοχές.
+export component NodeList inherits Card {
+    in property <[Node]> nodes;
+    in property <length> line: 27px;
+    property <length> labels: min(300px, root.width * 0.45);
+    clip: true;
+    ListView {
+        x: 1px; y: 1px;
+        width: root.width - 2px;
+        height: root.height - 2px;
+        // Ίδιο ύψος σε όλες, και στις επικεφαλίδες: αλλιώς η κύλιση πηδά.
+        for n in root.nodes: Rectangle {
+            height: root.line;
+            if n.depth < 0: Text { x: 10px; width: parent.width - 20px; height: 100%; text: n.label; font-weight: 700; vertical-alignment: bottom; overflow: elide; }
+            if n.depth == 0: Rectangle {
+                y: 2px;
+                height: parent.height - 2px;
+                background: Tone.fill(n.tone);
+                Text { x: 10px; width: parent.width - 20px - Col.scrollbar; height: 100%; text: n.label + (n.value != "" ? " · " + n.value : ""); color: Tone.on-fill; font-weight: 700; vertical-alignment: center; overflow: elide; }
+            }
+            if n.depth > 0: Rectangle {
+                background: n.diff ? Tone.soft(5) : Tone.fill(n.tone).with-alpha(Tone.fill(n.tone).to-hsv().alpha * 0.2);
+                Rectangle { x: 0px; width: 4px; background: Tone.fill(n.tone); }
+                HorizontalLayout {
+                    padding-left: 14px + (n.depth - 1) * 20px;
+                    padding-right: 10px + Col.scrollbar;
+                    spacing: 10px;
+                    Text { width: max(60px, root.labels - n.depth * 20px); text: n.label; vertical-alignment: center; overflow: elide; color: Tone.ink(n.tone); font-weight: n.value == "" ? 700 : 400; }
+                    Value { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: n.value; font-weight: n.diff ? 700 : 400; vertical-alignment: center; accessible-label: n.label; }
+                }
+            }
+        }
+    }
+}
+
+// Ένα κελί του πλέγματος: από τη θέση at, σε span από τις έξι θέσεις της σειράς.
+export struct GridCell { label: string, value: string, tone: int, head: bool, title: bool, at: int, span: int }
+export struct GridRow { cells: [GridCell] }
+
+// Όλα τα στοιχεία, πυκνά: πολλά σε κάθε σειρά, στο χρώμα της ομάδας τους.
+export component NodeGrid inherits Card {
+    in property <[GridRow]> rows;
+    // Σε στενό παράθυρο κυλά οριζόντια, δεν κόβει.
+    property <length> unit: max(root.width - 2px - Col.scrollbar, 960px) / 6;
+    clip: true;
+    ListView {
+        x: 1px; y: 1px;
+        width: root.width - 2px;
+        height: root.height - 2px;
+        content-width: root.unit * 6;
+        for r in root.rows: Rectangle {
+            height: 21px;
+            width: root.unit * 6;
+            for c in r.cells: Rectangle {
+                x: c.at * root.unit;
+                width: c.span * root.unit - (c.at + c.span < 6 && c.span == 3 ? 3px : 0px);
+                background: c.title ? transparent : c.head ? Tone.fill(c.tone) : Tone.fill(c.tone).with-alpha(Tone.fill(c.tone).to-hsv().alpha * 0.2);
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 6px;
+                    spacing: 6px;
+                    if c.label != "": Text { text: c.label + (c.head && c.value != "" ? " · " + c.value : ""); color: c.title ? Palette.foreground : c.head ? Tone.on-fill : Tone.ink(c.tone); font-size: 12px; font-weight: c.head || c.value == "" ? 700 : 400; vertical-alignment: center; }
+                    if !c.head && c.value != "": Value { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: c.value; font-size: 12px; font-weight: 600; vertical-alignment: center; accessible-label: c.label; }
+                    if c.head || c.value == "": Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+    }
+}
+
+export component XmlView inherits Card {
     in property <string> xml;
     public function copy-all() { input.select-all(); input.copy(); }
     ScrollView {
@@ -65,35 +137,17 @@ export component DocWindow inherits Window {
         }
         HorizontalLayout {
             spacing: 8px;
-            Button { text: "Παραστατικό"; primary: root.tab == 0; clicked => { root.tab = 0; } }
-            Button { text: "Όλα τα στοιχεία"; primary: root.tab == 1; enabled: root.xml != ""; clicked => { root.tab = 1; } }
-            Button { text: "XML"; primary: root.tab == 2; enabled: root.xml != ""; clicked => { root.tab = 2; } }
-            if root.cls-xml != "": Button { text: "XML χαρακτηρισμού"; primary: root.tab == 3; clicked => { root.tab = 3; } }
+            FillButton { text: "Παραστατικό"; primary: root.tab == 0; clicked => { root.tab = 0; } }
+            FillButton { text: "Όλα τα στοιχεία"; primary: root.tab == 1; enabled: root.xml != ""; clicked => { root.tab = 1; } }
+            FillButton { text: "XML"; primary: root.tab == 2; enabled: root.xml != ""; clicked => { root.tab = 2; } }
+            if root.cls-xml != "": FillButton { text: "XML χαρακτηρισμού"; primary: root.tab == 3; clicked => { root.tab = 3; } }
             Rectangle { horizontal-stretch: 1; }
             Text { text: "Τρόπος πληρωμής:"; vertical-alignment: center; }
             ComboBox { width: 250px; accessible-label: "Τρόπος πληρωμής"; model: root.methods; current-index <=> root.method; selected => { root.set-method(self.current-index); } }
         }
         if root.tab == 0 && root.problem != "": Card { vertical-stretch: 1; Text { text: root.problem; } }
         if root.tab == 0 && root.problem == "": PaperView { vertical-stretch: 1; paper: root.paper; income: root.income; state: root.state; state-tone: root.state-tone; open-party(vat) => { root.open-party(vat); } }
-        if root.tab == 1: Card {
-            vertical-stretch: 1;
-            ListView {
-                x: 1px; y: 1px;
-                width: parent.width - 2px;
-                height: parent.height - 2px;
-                for n[i] in root.nodes: Rectangle {
-                    height: 26px;
-                    background: mod(i, 2) == 1 ? Palette.alternate-background : transparent;
-                    HorizontalLayout {
-                        padding-left: 10px + n.depth * 20px;
-                        padding-right: 10px + Col.scrollbar;
-                        spacing: 10px;
-                        Text { width: 300px - n.depth * 20px; text: n.label; vertical-alignment: center; overflow: elide; font-weight: n.value == "" ? 600 : 400; }
-                        Value { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: n.value; vertical-alignment: center; accessible-label: n.label; }
-                    }
-                }
-            }
-        }
+        if root.tab == 1: NodeList { vertical-stretch: 1; nodes: root.nodes; }
         if root.tab >= 2: VerticalLayout {
             vertical-stretch: 1;
             spacing: 10px;

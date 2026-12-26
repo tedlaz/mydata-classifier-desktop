@@ -1,0 +1,355 @@
+import { Button, ComboBox, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { Card, Cell, Chip, Col, FillButton, Tone, Value } from "common.slint";
+import { GridRow, Node, NodeGrid, NodeList, XmlView } from "windows.slint";
+import { Paper } from "paper.slint";
+import { DensePaper } from "dense.slint";
+
+export struct ArchiveCard { label: string, text: string, count: int, documents: int, amount: string, dates: string, tone: int }
+// issuer: στις κατηγορίες χαρακτηρισμών ο συναλλασσόμενος, και amount οι υποβολές. child: υποβολή κάτω από ακυρωμένο.
+export struct ArchiveRow {
+    date: string, mark: string, tag: string, tone: int, type: string,
+    issuer: string, issuer-vat: string, receiver: string, receiver-vat: string, amount: string,
+    child: bool, missing: bool, tinted: bool,
+}
+export struct MarkLink { here: bool, how: string, mark: string, detail: string, state: string, tone: int }
+
+component Muted inherits Text { font-size: 12px; opacity: 0.75; }
+
+component CategoryCard inherits Rectangle {
+    in property <ArchiveCard> card;
+    property <bool> open: root.card.count > 0;
+    callback clicked();
+    border-radius: 6px;
+    border-width: keys.has-focus ? 2px : 1px;
+    border-color: keys.has-focus ? Tone.ink(root.card.tone) : Tone.line;
+    background: touch.has-hover ? Tone.soft(root.card.tone) : transparent;
+    clip: true;
+    opacity: root.open ? 1 : 0.55;
+    accessible-role: button;
+    accessible-enabled: root.open;
+    accessible-label: root.card.label + ", " + root.card.count;
+    accessible-description: root.card.text;
+    accessible-action-default => { if (root.open) { root.clicked(); } }
+    touch := TouchArea { enabled: root.open; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    keys := FocusScope {
+        enabled: root.open;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    Rectangle { x: 0px; width: 5px; background: Tone.fill(root.card.tone); }
+    HorizontalLayout {
+        padding: 10px;
+        padding-left: 16px;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: space-between;
+            Text { min-width: 0px; preferred-width: 0px; text: root.card.label; font-weight: 700; overflow: elide; color: Tone.ink(root.card.tone); }
+            Muted { min-width: 0px; preferred-width: 0px; text: root.card.text; wrap: word-wrap; }
+            Muted { text: root.card.dates; }
+        }
+        VerticalLayout {
+            alignment: start;
+            Text { text: root.card.count; font-size: 24px; font-weight: 700; horizontal-alignment: right; }
+            if root.card.documents > 0: Muted { text: "σε " + root.card.documents + (root.card.documents == 1 ? " παραστατικό" : " παραστατικά"); horizontal-alignment: right; }
+            if root.card.amount != "": Text { text: root.card.amount; font-weight: 600; horizontal-alignment: right; }
+        }
+    }
+}
+
+component Party inherits VerticalLayout {
+    in property <string> name;
+    in property <string> vat;
+    alignment: center;
+    if root.vat != "": Cell { text: root.name; }
+    if root.vat != "": Muted { text: root.vat; }
+}
+
+// «myDATA λοιπά»: κάρτες κατηγοριών, και οι εγγραφές όποιας ανοίξει.
+export component HistoryPage inherits VerticalLayout {
+    in property <bool> narrow;
+    in property <int> total;
+    in property <[string]> years;
+    in-out property <int> year;
+    in property <[ArchiveCard]> cards;
+    // −1: οι κάρτες.
+    in-out property <int> category: -1;
+    in property <[ArchiveRow]> rows;
+    in property <int> count;
+    in property <string> sum;
+    in-out property <int> selected: -1;
+    callback changed();
+    callback opened(string);
+
+    property <ArchiveCard> card: root.cards[root.category];
+    property <bool> tree: root.category == 0;
+    property <bool> grouped: root.category >= 6;
+    property <length> line: 42px;
+    property <length> gap: root.narrow ? 8px : 12px;
+    property <length> mark: 150px;
+    property <length> money: root.narrow ? 90px : 110px;
+
+    function show(category: int) { root.selected = -1; root.category = category; root.changed(); }
+
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 8px;
+        if root.category >= 0: Button { text: "← Κατηγορίες"; clicked => { root.show(-1); } }
+        Text {
+            horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            text: root.category < 0 ? "Ό,τι έφεραν οι ανακτήσεις από το myDATA και δεν είναι ενεργό στα βιβλία · " + root.total + " εγγραφές · κλικ σε μια κατηγορία για τις λεπτομέρειες"
+                : root.card.label + " · " + root.count + (root.grouped || root.tree ? (root.count == 1 ? " παραστατικό" : " παραστατικά") : root.count == 1 ? " εγγραφή" : " εγγραφές");
+            font-weight: root.category < 0 ? 400 : 700;
+            color: root.category < 0 ? Palette.foreground : Tone.ink(root.card.tone);
+        }
+        ComboBox { width: 120px; accessible-label: "Έτος"; model: root.years; current-index <=> root.year; selected => { root.selected = -1; root.changed(); } }
+        if root.category >= 0: Button { text: "Ανάλυση MARK"; enabled: root.selected >= 0; clicked => { root.opened(root.rows[root.selected].mark); } }
+    }
+    if root.category < 0: scroll := ScrollView {
+        vertical-stretch: 1;
+        property <int> columns: root.narrow ? 1 : 2;
+        property <length> tile: (self.visible-width - 14px - (self.columns - 1) * 10px) / self.columns;
+        property <length> tall: root.narrow ? 92px : 108px;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, ceil(root.cards.length / self.columns) * (self.tall + 10px));
+        for c[i] in root.cards: CategoryCard {
+            x: mod(i, scroll.columns) * (scroll.tile + 10px);
+            y: floor(i / scroll.columns) * (scroll.tall + 10px);
+            width: scroll.tile;
+            height: scroll.tall;
+            card: c;
+            clicked => { root.show(i); }
+        }
+    }
+    if root.category >= 0: Muted { min-width: 0px; preferred-width: 0px; text: root.card.text; wrap: word-wrap; }
+    if root.category >= 0: Card {
+        vertical-stretch: 1;
+        min-height: 160px;
+        clip: true;
+        function pick(i: int) {
+            if (i >= 0 && i < root.rows.length) {
+                root.selected = i;
+                if (-view.content-y > i * root.line) {
+                    view.content-y = -i * root.line;
+                } else if (-view.content-y + view.visible-height < (i + 1) * root.line) {
+                    view.content-y = view.visible-height - (i + 1) * root.line;
+                }
+            }
+        }
+        table := VerticalLayout {
+            padding: 1px;
+            HorizontalLayout {
+                height: 32px;
+                padding-left: 10px;
+                padding-right: 10px + Col.scrollbar;
+                spacing: root.gap;
+                Cell { width: 84px; text: "Ημ/νία"; font-weight: 600; }
+                Cell { width: root.mark; text: root.grouped ? "Παραστατικό" : "MARK"; font-weight: 600; }
+                Cell { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; text: "Τύπος"; font-weight: 600; }
+                Cell { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; text: root.grouped ? "Συναλλασσόμενος" : "Εκδότης"; font-weight: 600; }
+                if !root.grouped: Cell { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; text: "Λήπτης"; font-weight: 600; }
+                Cell { width: root.money; right: true; text: root.grouped ? "Υποβολές" : "Ποσό"; font-weight: 600; }
+            }
+            Rectangle { height: 2px; background: Tone.ink(root.card.tone); }
+            keys := FocusScope {
+                vertical-stretch: 1;
+                accessible-role: AccessibleRole.list;
+                accessible-label: root.card.label;
+                key-pressed(event) => {
+                    if (event.text == Key.DownArrow) { pick(root.selected + 1); return accept; }
+                    if (event.text == Key.UpArrow) { pick(root.selected - 1); return accept; }
+                    if (event.text == Key.Home) { pick(0); return accept; }
+                    if (event.text == Key.End) { pick(root.rows.length - 1); return accept; }
+                    if (event.text == Key.Return && root.selected >= 0) { root.opened(root.rows[root.selected].mark); return accept; }
+                    if (event.text == Key.Escape || event.text == Key.Backspace) { root.show(-1); return accept; }
+                    reject
+                }
+                view := ListView {
+                    for row[i] in root.rows: Rectangle {
+                        height: root.line;
+                        background: i == root.selected ? Tone.pick : touch.has-hover ? Palette.control-background : row.tinted ? Tone.soft(row.tone)
+                            : root.tree ? (row.child ? transparent : Palette.alternate-background) : mod(i, 2) == 1 ? Palette.alternate-background : transparent;
+                        accessible-role: list-item;
+                        accessible-label: row.date + " " + row.mark + " " + row.tag + " " + row.type + " " + row.issuer + " " + row.receiver + " " + row.amount;
+                        accessible-item-selected: i == root.selected;
+                        accessible-action-default => { root.opened(row.mark); }
+                        touch := TouchArea {
+                            pointer-event(event) => { if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) { keys.focus(); pick(i); } }
+                            double-clicked => { root.opened(row.mark); }
+                        }
+                        if !row.child: HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px + Col.scrollbar;
+                            spacing: root.gap;
+                            Cell { width: 84px; text: row.date; }
+                            VerticalLayout {
+                                width: root.mark;
+                                alignment: center;
+                                Cell { text: row.mark; font-weight: 600; }
+                                if row.tag != "": Text { text: row.tag; font-size: 11px; font-weight: 600; color: Tone.ink(row.tone); overflow: elide; }
+                            }
+                            if row.missing: Muted { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; vertical-alignment: center; wrap: word-wrap; text: "Δεν έχει ανακτηθεί (εκδόθηκε εκτός διαστήματος) · διπλό κλικ για λήψη από το myDATA"; }
+                            if !row.missing: Text { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; text: row.type; font-size: 12px; vertical-alignment: center; wrap: word-wrap; overflow: elide; }
+                            if !row.missing: Party { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; name: row.issuer; vat: row.issuer-vat; }
+                            if !row.missing && !root.grouped: Party { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; name: row.receiver; vat: row.receiver-vat; }
+                            if !row.missing: Cell { width: root.money; right: true; text: row.amount; font-weight: 600; }
+                        }
+                        if row.child: HorizontalLayout {
+                            padding-left: 34px;
+                            padding-right: 10px + Col.scrollbar;
+                            spacing: root.gap;
+                            Muted { text: "↳"; vertical-alignment: center; }
+                            Cell { width: 84px; text: row.date; }
+                            VerticalLayout { alignment: center; Chip { text: row.tag; tone: row.tone; } }
+                            Cell { width: root.mark; text: row.mark; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Muted { text: row.amount; vertical-alignment: center; horizontal-alignment: right; }
+                        }
+                    }
+                }
+                if root.rows.length == 0: Text { text: "Καμία εγγραφή"; opacity: 0.7; }
+            }
+            if !root.grouped: Rectangle { height: 1px; background: Tone.line; }
+            if !root.grouped: HorizontalLayout {
+                height: 32px;
+                padding-left: 10px;
+                padding-right: 10px + Col.scrollbar;
+                Cell { horizontal-stretch: 1; text: "Σύνολο"; font-weight: 600; }
+                Cell { width: 160px; right: true; text: root.sum; font-weight: 700; }
+            }
+        }
+    }
+}
+
+// Ανάλυση ενός MARK: κατάσταση, στοιχεία, διασυνδέσεις, και σε διπλή διαβίβαση η έγκυρη δίπλα.
+export component MarkWindow inherits Window {
+    in property <string> kind;
+    in property <string> mark;
+    in property <string> state;
+    in property <int> tone;
+    in property <string> why;
+    in property <string> seen;
+    // Το παραστατικό που αφορά.
+    in property <string> invoice;
+    in property <bool> in-books;
+    in property <bool> missing;
+    in property <[GridRow]> grid;
+    in property <bool> has-paper;
+    in property <Paper> paper;
+    in property <bool> income;
+    in property <[Node]> nodes;
+    in property <string> valid;
+    in property <[Node]> valid-nodes;
+    in property <string> uid;
+    in property <[MarkLink]> links;
+    in property <string> xml;
+    in property <string> status;
+    in property <bool> failed;
+    in property <bool> busy;
+    // 0 όλα τα στοιχεία, 1 XML, 2 παραστατικό
+    in-out property <int> tab;
+    callback open-party(string);
+    callback reload();
+    callback open-mark(string);
+    callback open-document();
+    callback download();
+
+    title: root.kind + " " + root.mark + " — myDATA";
+    icon: @image-url("icon.png");
+    preferred-width: 1040px;
+    preferred-height: 760px;
+    min-width: 700px;
+    min-height: 460px;
+    background: Palette.background;
+    VerticalLayout {
+        x: 0px;
+        padding: 10px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle { width: 5px; border-radius: 2px; background: Tone.ink(root.tone); }
+            Text { text: root.kind; font-size: 18px; font-weight: 600; vertical-alignment: center; }
+            Value { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: root.mark; font-size: 18px; font-weight: 600; vertical-alignment: center; accessible-label: "MARK"; }
+            VerticalLayout { alignment: center; Chip { text: root.state; tone: root.tone; } }
+        }
+        Muted { min-width: 0px; preferred-width: 0px; text: root.why + (root.seen != "" ? " · " + root.seen : ""); wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            if root.has-paper: FillButton { text: "Παραστατικό"; primary: root.tab == 2; clicked => { root.tab = 2; } }
+            FillButton { text: root.valid != "" ? "Σύγκριση" : root.has-paper ? "Όλα τα στοιχεία" : "Στοιχεία"; primary: root.tab == 0; clicked => { root.tab = 0; } }
+            FillButton { text: "XML"; primary: root.tab == 1; enabled: root.xml != ""; clicked => { root.tab = 1; } }
+            if root.tab == 1: Button { text: "Αντιγραφή"; clicked => { sheet.copy(); } }
+            Rectangle { horizontal-stretch: 1; }
+            if root.missing: Button { text: "Λήψη παραστατικού από το myDATA"; enabled: !root.busy; clicked => { root.download(); } }
+            if root.in-books: Button { text: "Άνοιγμα παραστατικού (στα βιβλία)"; clicked => { root.open-document(); } }
+        }
+        sheet := Rectangle {
+            vertical-stretch: 1;
+            min-height: 120px;
+            public function copy() { page.copy-all(); }
+            page := XmlView { visible: root.tab == 1; width: 100%; height: 100%; xml: root.xml; }
+            if root.tab == 2: DensePaper { width: 100%; height: 100%; paper: root.paper; income: root.income; state: root.state; state-tone: root.tone; open-party(vat) => { root.open-party(vat); } }
+            if root.tab == 0 && root.valid == "": NodeGrid { width: 100%; height: 100%; rows: root.grid; }
+            if root.tab == 0 && root.valid != "": VerticalLayout {
+                spacing: 6px;
+                Text { min-width: 0px; preferred-width: 0px; wrap: word-wrap; text: "Ίδιο UID " + root.uid + ": στα βιβλία μετρά μόνο το νεότερο MARK. Επισημασμένα όσα διαφέρουν."; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { min-width: 0px; preferred-width: 0px; overflow: elide; text: root.valid; font-weight: 700; color: Tone.ink(1); }
+                        NodeList { vertical-stretch: 1; preferred-width: 0px; line: 22px; nodes: root.valid-nodes; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { min-width: 0px; preferred-width: 0px; overflow: elide; text: "Διπλό · " + root.mark; font-weight: 700; color: Tone.ink(5); }
+                        NodeList { vertical-stretch: 1; preferred-width: 0px; line: 22px; nodes: root.nodes; }
+                    }
+                }
+            }
+        }
+        if root.links.length > 1: Text { text: "Σχετικά MARK, από το παλαιότερο"; font-weight: 600; }
+        if root.links.length > 1: Card {
+            height: min(root.links.length, root.height < 600px ? 2 : 4) * 24px + 2px;
+            clip: true;
+            ListView {
+                x: 1px; y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                for l in root.links: Rectangle {
+                    height: 24px;
+                    background: l.here ? Tone.pick : touch.has-hover || keys.has-focus ? Palette.control-background : transparent;
+                    accessible-role: button;
+                    accessible-label: l.how + " " + l.mark + " " + l.state;
+                    accessible-action-default => { root.open-mark(l.mark); }
+                    touch := TouchArea { enabled: !l.here; mouse-cursor: pointer; clicked => { root.open-mark(l.mark); } }
+                    keys := FocusScope {
+                        enabled: !l.here;
+                        focus-on-click: false;
+                        key-pressed(event) => {
+                            if (event.text == Key.Return || event.text == " ") { root.open-mark(l.mark); return accept; }
+                            reject
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px + Col.scrollbar;
+                        spacing: 10px;
+                        Cell { width: 130px; text: l.mark; font-weight: 600; color: l.here ? Palette.foreground : Tone.ink(3); }
+                        Cell { width: 210px; text: l.how; }
+                        Cell { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: l.detail; }
+                        VerticalLayout { alignment: center; Chip { text: l.state; tone: l.tone; } }
+                    }
+                }
+            }
+        }
+        if root.status != "": Text { min-width: 0px; preferred-width: 0px; wrap: word-wrap; text: root.status; color: root.failed ? Tone.ink(8) : Palette.foreground; accessible-role: text; }
+    }
+}

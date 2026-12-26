@@ -20,25 +20,25 @@ export struct Paper {
 }
 
 // Το χαρτί είναι πάντα λευκό, όποιο κι αν είναι το θέμα των Windows.
-global Sheet {
-    out property <color> ink: #1b2130;
+export global Sheet {
+    out property <color> ink: #2b3240;
     out property <color> muted: #5b6475;
     out property <color> rule: #cfd5df;
     out property <length> quantity: 78px;
     out property <length> price: 82px;
     out property <length> money: 92px;
     out property <length> rate: 52px;
-    public pure function tint(tone: int) -> color { Tone.print(tone).with-alpha(0.10) }
+    public pure function tint(tone: int) -> color { Tone.pastel(tone).with-alpha(0.55) }
 }
 
-component Ink inherits Text { color: Sheet.ink; vertical-alignment: center; }
-component Fill inherits Ink { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; wrap: word-wrap; }
-component Num inherits Ink { horizontal-alignment: right; vertical-alignment: top; }
+export component Ink inherits Text { color: Sheet.ink; vertical-alignment: center; }
+export component Fill inherits Ink { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; wrap: word-wrap; }
+export component Num inherits Ink { horizontal-alignment: right; vertical-alignment: top; }
 // Επιλέξιμο, για αντιγραφή.
-component Pick inherits Value { color: Sheet.ink; selection-background-color: #b9d4f5; selection-foreground-color: #1b2130; }
+export component Pick inherits Value { color: Sheet.ink; selection-background-color: #b9d4f5; selection-foreground-color: #2b3240; }
 
 // Ανοίγει στον browser.
-component Link inherits Rectangle {
+export component Link inherits Rectangle {
     in property <string> label;
     in property <string> url;
     property <bool> failed;
@@ -72,18 +72,18 @@ component Section inherits Rectangle {
     in property <string> note;
     in property <int> tone;
     border-width: 1px;
-    border-color: Tone.print(root.tone);
+    border-color: Tone.pastel(root.tone);
     vertical-stretch: 0;
     VerticalLayout {
         alignment: start;
         Rectangle {
             height: 26px;
-            background: Tone.print(root.tone);
+            background: Tone.pastel(root.tone);
             HorizontalLayout {
                 padding-left: 10px; padding-right: 10px;
                 spacing: 8px;
-                Text { text: root.title; color: white; font-size: 12px; font-weight: 700; letter-spacing: 0.6px; vertical-alignment: center; }
-                Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: root.note; color: white; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                Text { text: root.title; color: Sheet.ink; font-size: 12px; font-weight: 700; letter-spacing: 0.6px; vertical-alignment: center; }
+                Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: root.note; color: Sheet.ink; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
             }
         }
         @children
@@ -138,17 +138,17 @@ component PartyBox inherits Section {
     }
 }
 
-component LineHead inherits Text { color: white; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+component LineHead inherits Text { color: Sheet.ink; font-size: 12px; font-weight: 700; vertical-alignment: center; }
 
 component LinesTable inherits Rectangle {
     in property <[PaperLine]> lines;
     border-width: 1px;
-    border-color: Tone.print(0);
+    border-color: Tone.pastel(0);
     VerticalLayout {
         alignment: start;
         Rectangle {
             height: 30px;
-            background: Tone.print(0);
+            background: Tone.pastel(0);
             HorizontalLayout {
                 padding-left: 10px; padding-right: 10px;
                 spacing: 8px;
@@ -199,7 +199,7 @@ component Totals inherits Rectangle {
     in property <Paper> paper;
     in property <int> tone;
     border-width: 2px;
-    border-color: Tone.print(root.tone);
+    border-color: Tone.pastel(root.tone);
     VerticalLayout {
         alignment: start;
         VerticalLayout {
@@ -213,13 +213,13 @@ component Totals inherits Rectangle {
         }
         Rectangle {
             height: 58px;
-            background: Tone.print(root.tone);
+            background: Tone.pastel(root.tone);
             accessible-role: AccessibleRole.text;
             accessible-label: "Σύνολο: " + paper.gross + " " + paper.currency;
             HorizontalLayout {
                 padding-left: 12px; padding-right: 12px;
-                Text { horizontal-stretch: 1; text: "ΣΥΝΟΛΟ"; color: white; font-size: 15px; font-weight: 700; vertical-alignment: center; }
-                Text { text: paper.gross + " " + paper.currency; color: white; font-size: 25px; font-weight: 700; vertical-alignment: center; }
+                Text { horizontal-stretch: 1; text: "ΣΥΝΟΛΟ"; color: Sheet.ink; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                Text { text: paper.gross + " " + paper.currency; color: Sheet.ink; font-size: 25px; font-weight: 700; vertical-alignment: center; }
             }
         }
     }
@@ -251,7 +251,7 @@ export component PaperView inherits Rectangle {
             border-color: #aab1bd;
             body := VerticalLayout {
                 alignment: start;
-                Rectangle { height: 8px; background: Tone.print(root.tone); }
+                Rectangle { height: 8px; background: Tone.pastel(root.tone); }
                 VerticalLayout {
                     padding: 26px;
                     spacing: 14px;
@@ -261,17 +261,17 @@ export component PaperView inherits Rectangle {
                         PartyBox { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; title: "ΕΚΔΟΤΗΣ"; party: paper.issuer; tone: paper.issuer.own ? 0 : root.tone; open-party(vat) => { root.open-party(vat); } }
                         Rectangle {
                             horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
-                            background: Tone.print(root.tone);
+                            background: Tone.pastel(root.tone);
                             VerticalLayout {
                                 padding: 14px;
                                 spacing: 4px;
                                 alignment: start;
-                                Text { text: (root.income ? "ΕΣΟΔΟ" : "ΕΞΟΔΟ") + (paper.credit ? " · ΠΙΣΤΩΤΙΚΟ" : "") + " · τύπος " + paper.code; color: white; font-size: 12px; font-weight: 600; letter-spacing: 0.6px; }
-                                Text { text: paper.title; color: white; font-size: 22px; font-weight: 700; wrap: word-wrap; }
+                                Text { text: (root.income ? "ΕΣΟΔΟ" : "ΕΞΟΔΟ") + (paper.credit ? " · ΠΙΣΤΩΤΙΚΟ" : "") + " · τύπος " + paper.code; color: Sheet.ink; font-size: 12px; font-weight: 600; letter-spacing: 0.6px; }
+                                Text { text: paper.title; color: Sheet.ink; font-size: 22px; font-weight: 700; wrap: word-wrap; }
                                 HorizontalLayout {
                                     spacing: 16px;
-                                    Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: paper.number != "" ? "Αρ. " + paper.number : ""; color: white; font-size: 16px; font-weight: 600; wrap: word-wrap; }
-                                    Text { text: paper.date; color: white; font-size: 16px; font-weight: 600; }
+                                    Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: paper.number != "" ? "Αρ. " + paper.number : ""; color: Sheet.ink; font-size: 16px; font-weight: 600; wrap: word-wrap; }
+                                    Text { text: paper.date; color: Sheet.ink; font-size: 16px; font-weight: 600; }
                                 }
                             }
                         }

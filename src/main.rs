@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Βιβλίο εσόδων-εξόδων myDATA, μόνο για ανάγνωση. Σχεδίαση μόνο με CPU (Slint software renderer).
 
+mod archive;
 mod auth;
 mod codec;
 mod db;
@@ -39,6 +40,8 @@ const CREATE_USER: i32 = 4;
 const CLOSING: i32 = 7;
 const FETCH: i32 = 5;
 const DELETE: i32 = 6;
+/// Λήψη ενός παραστατικού για την Ανάλυση MARK (μόνο ως επόμενη ενέργεια).
+const LOOKUP: i32 = 8;
 const NO_XML: &str = "Δεν υπάρχει αποθηκευμένο XML (τοπική εγγραφή του mydata-classifier).";
 const BAD_DATES: &str = "Δώσε έγκυρες ημερομηνίες (ηη/μμ/εεεε), με το «Από» πριν από το «Έως».";
 
@@ -60,6 +63,10 @@ struct State {
     parties: Vec<((i64, String), PartyWindow)>,
     /// Η φόρμα ανάκτησης και η εταιρεία της· μία, γιατί μία ανάκτηση τρέχει τη φορά.
     fetching: Option<(i64, FetchWindow)>,
+    /// Αναλύσεις MARK.
+    marks: Vec<((i64, String), MarkWindow)>,
+    /// Η ανάλυση που περιμένει ξεκλείδωμα για να κατεβάσει το παραστατικό της.
+    wanted: Option<(i64, String)>,
 }
 
 type Shared = Rc<RefCell<State>>;
@@ -83,6 +90,8 @@ struct View {
     parties: Vec<String>,
     /// Από πού ξεκινά η επιλογή με Shift.
     anchor: usize,
+    /// Έτη στο «myDATA λοιπά».
+    archive_years: Vec<i32>,
     /// ΑΦΜ και υπόλοιπα (σε λεπτά) που δείχνει ο διάλογος κλεισίματος.
     closing: Vec<(String, i64)>,
 }
@@ -98,6 +107,7 @@ impl State {
         self.lists.retain(|w| w.window().is_visible());
         self.documents.retain(|(_, w)| w.window().is_visible());
         self.parties.retain(|(_, w)| w.window().is_visible());
+        self.marks.retain(|(_, w)| w.window().is_visible());
     }
 }
 
@@ -243,6 +253,8 @@ fn reload_all(state: &Shared) {
     windows.iter().filter_map(Weak::upgrade).for_each(|w| w.invoke_reload());
     let cards: Vec<_> = state.borrow().parties.iter().map(|(_, w)| w.as_weak()).collect();
     cards.iter().filter_map(Weak::upgrade).for_each(|w| w.invoke_changed());
+    let marks: Vec<_> = state.borrow().marks.iter().map(|(_, w)| w.as_weak()).collect();
+    marks.iter().filter_map(Weak::upgrade).for_each(|w| w.invoke_reload());
 }
 
 /// Η τρέχουσα οθόνη από τη βάση, με τα τρέχοντα φίλτρα.
@@ -281,6 +293,7 @@ fn reload(ui: &AppWindow, state: &State, view: &mut View) -> Result<(), String> 
         2 => reload_year(ui, state, view, &company),
         3 => reload_vat(ui, state, view, &company),
         5 | 6 => reload_balances(ui, state, view, &company),
+        7 => reload_archive(ui, state, view, &company),
         _ => {
             let path = db::path(&state.conn);
             ui.set_default_database(db::same_file(&path, &db::default_path()));
@@ -294,6 +307,32 @@ fn reload(ui: &AppWindow, state: &State, view: &mut View) -> Result<(), String> 
             Ok(())
         }
     }
+}
+
+/// myDATA λοιπά: οι κάρτες, και οι γραμμές της κατηγορίας που είναι ανοιχτή.
+fn reload_archive(ui: &AppWindow, state: &State, view: &mut View, company: &Company) -> Result<(), String> {
+    let all = archive::load(&state.conn, company.id, &company.vat)?;
+    let years = archive::years(&all);
+    // Η πρώτη θέση είναι «Όλα»· η επιλογή μένει στο ίδιο έτος.
+    let year = usize::try_from(ui.get_archive_year() - 1).ok().and_then(|i| view.archive_years.get(i)).filter(|y| years.contains(y)).copied();
+    ui.set_archive_years(model(std::iter::once("Όλα".into()).chain(years.iter().map(|y| y.to_string().into())).collect()));
+    ui.set_archive_year(year.and_then(|y| years.iter().position(|x| *x == y)).map_or(0, |i| i as i32 + 1));
+    view.archive_years = years;
+    let year = year.map(|y| y.to_string()).unwrap_or_default();
+    let shown: Vec<_> = all.iter().filter(|e| e.date.starts_with(&year)).collect();
+    let of = |category| shown.iter().filter(|e| e.category == category).copied().collect::<Vec<_>>();
+    ui.set_archive_total(shown.len() as i32);
+    ui.set_archive_cards(model((0..archive::CATEGORIES.len()).map(|c| archive::card(&of(c), c)).collect()));
+    let Ok(category) = usize::try_from(ui.get_archive_category()) else { return Ok(()) };
+    let rows = of(category);
+    let (table, count) = archive::table(&rows, category, |vat| db::party_name(&state.conn, vat));
+    if ui.get_archive_selected() >= table.len() as i32 {
+        ui.set_archive_selected(-1);
+    }
+    ui.set_archive_sum(money(archive::total(&rows)).into());
+    ui.set_archive_count(count as i32);
+    ui.set_archive_rows(model(table));
+    Ok(())
 }
 
 /// Με το πρόσημο των βιβλίων: τα πιστωτικά αφαιρούνται.
@@ -776,6 +815,155 @@ fn open_document(shared: &Shared, company: i64, mark: &str) -> Result<(), String
     w.show().map_err(|e| e.to_string())?;
     fit(&w, false);
     state.documents.push((key, w));
+    Ok(())
+}
+
+/// Ανάλυση ενός MARK σε δικό της παράθυρο.
+fn open_mark(shared: &Shared, company: i64, mark: &str) -> Result<(), String> {
+    let mut state = shared.borrow_mut();
+    state.forget_closed();
+    let key = (company, mark.to_string());
+    if raise(&state.marks, &key)? {
+        return Ok(());
+    }
+    let w = MarkWindow::new().map_err(|e| e.to_string())?;
+    fill_mark(&w, &state, company, mark)?;
+    let fail = |w: &Weak<MarkWindow>, e: String| {
+        let w = w.unwrap();
+        w.set_failed(true);
+        w.set_status(e.into());
+    };
+
+    let (weak, st, m) = (w.as_weak(), Rc::downgrade(shared), mark.to_string());
+    w.on_reload(move || {
+        let Some(st) = st.upgrade() else { return };
+        if let Err(e) = fill_mark(&weak.unwrap(), &st.borrow(), company, &m) {
+            fail(&weak, e);
+        }
+    });
+    let (weak, st) = (w.as_weak(), Rc::downgrade(shared));
+    w.on_open_mark(move |mark| {
+        if let Some(Err(e)) = st.upgrade().map(|st| open_mark(&st, company, &mark)) {
+            fail(&weak, e);
+        }
+    });
+    let (weak, st) = (w.as_weak(), Rc::downgrade(shared));
+    w.on_open_party(move |vat| {
+        if let Some(Err(e)) = st.upgrade().map(|st| open_party(&st, company, &vat)) {
+            fail(&weak, e);
+        }
+    });
+    let (weak, st) = (w.as_weak(), Rc::downgrade(shared));
+    w.on_open_document(move || {
+        if let Some(Err(e)) = st.upgrade().map(|st| open_document(&st, company, &weak.unwrap().get_invoice())) {
+            fail(&weak, e);
+        }
+    });
+    let (weak, st, wanted) = (w.as_weak(), Rc::downgrade(shared), key.clone());
+    w.on_download(move || {
+        let Some(st) = st.upgrade() else { return };
+        let main = {
+            let mut st = st.borrow_mut();
+            st.forget_closed();
+            st.wanted = Some(wanted.clone());
+            // Τον κωδικό τον ζητά ένα κύριο παράθυρο.
+            st.windows.first().filter(|w| w.window().is_visible()).map(|w| w.clone_strong())
+        };
+        match main {
+            Some(main) => main.invoke_lookup(),
+            None => fail(&weak, "Άνοιξε το κύριο παράθυρο και ξαναδοκίμασε.".into()),
+        }
+    });
+
+    w.show().map_err(|e| e.to_string())?;
+    fit(&w, false);
+    state.marks.push((key, w));
+    Ok(())
+}
+
+fn fill_mark(w: &MarkWindow, state: &State, company: i64, mark: &str) -> Result<(), String> {
+    let own = state.companies.iter().find(|c| c.id == company).map(|c| c.vat.as_str()).unwrap_or_default();
+    let a = archive::analysis(&state.conn, company, own, mark)?;
+    w.set_mark(mark.into());
+    w.set_kind(a.kind.into());
+    w.set_state(a.state.into());
+    w.set_tone(a.tone);
+    w.set_why(a.why.into());
+    w.set_seen(a.seen.into());
+    w.set_invoice(a.invoice.into());
+    w.set_in_books(a.in_books);
+    w.set_missing(a.missing);
+    w.set_uid(a.uid.into());
+    let (valid, nodes) = a.valid.unwrap_or_default();
+    w.set_valid(valid.into());
+    w.set_valid_nodes(model(nodes));
+    w.set_grid(model(document::grid(&a.nodes)));
+    w.set_nodes(model(a.nodes));
+    // Το παραστατικό πρώτο· στη διπλή διαβίβαση πρώτη η σύγκριση.
+    if a.paper.is_some() && !w.get_has_paper() && w.get_valid().is_empty() {
+        w.set_tab(2);
+    }
+    w.set_has_paper(a.paper.is_some());
+    w.set_income(a.income);
+    w.set_paper(a.paper.unwrap_or_default());
+    w.set_links(model(a.links));
+    w.set_xml(document::pretty(&a.xml).into());
+    Ok(())
+}
+
+/// Λήψη του παραστατικού μιας ανάλυσης, στο παρασκήνιο. Μπαίνει στον κουβά, όχι στα βιβλία.
+fn lookup(ui: &AppWindow, state: &mut State) -> Result<(), String> {
+    let Some(key) = state.wanted.clone() else { return Ok(()) };
+    let Some(w) = state.marks.iter().find(|(k, _)| *k == key).map(|(_, w)| w.clone_strong()) else { return Ok(()) };
+    w.set_failed(true);
+    if ui.get_busy() {
+        w.set_status("Περίμενε να τελειώσει η ανάκτηση και ξαναδοκίμασε.".into());
+        return Ok(());
+    }
+    if !unlocked(ui, state, LOOKUP) {
+        w.set_failed(false);
+        w.set_status("Δώσε τον κωδικό της βάσης στο κύριο παράθυρο.".into());
+        return Ok(());
+    }
+    state.wanted = None;
+    let company = state.companies.iter().find(|c| c.id == key.0).cloned().ok_or("Η εταιρεία δεν υπάρχει πια στη βάση.")?;
+    let vault = state.vault.as_ref().ok_or("Η βάση είναι κλειδωμένη.")?;
+    let keys = vault.dec(&company.user_id).and_then(|user| Ok((user, vault.dec(&company.key)?)));
+    let (user_id, secret) = match keys {
+        Ok((user, secret)) if !user.is_empty() && !secret.is_empty() => (user, secret),
+        Ok(_) => {
+            w.set_status("Η εταιρεία δεν έχει δικά της κλειδιά myDATA: συμπλήρωσέ τα στην «Επεξεργασία εταιρείας».".into());
+            return Ok(());
+        }
+        Err(e) => {
+            w.set_status(e.into());
+            return Ok(());
+        }
+    };
+    let mark = w.get_invoice().to_string();
+    state.windows.iter().for_each(|w| w.set_busy(true)); // μία λήψη τη φορά
+    w.set_busy(true);
+    w.set_failed(false);
+    w.set_status("Λήψη από το myDATA…".into());
+    let (weak, main, path) = (w.as_weak(), ui.as_weak(), db::path(&state.conn));
+    std::thread::spawn(move || {
+        let client = mydata::Client::new(&user_id, &secret, company.prod);
+        let done = archive::lookup(|endpoint, params| client.get(endpoint, params), &mark)
+            .and_then(|found| if found.is_empty() { Ok(false) } else { db::keep(&mut db::open(&path)?, company.id, &found).map(|()| true) });
+        let (message, failed) = match done {
+            Ok(true) => (String::new(), false),
+            Ok(false) => ("Η εγγραφή δεν βρέθηκε (ούτε στο myDATA).".to_string(), true),
+            Err(e) => (format!("Το παραστατικό {mark} δεν έχει ανακτηθεί και η λήψη του από το myDATA απέτυχε: {e}"), true),
+        };
+        let _ = main.upgrade_in_event_loop(move |main| {
+            if let Some(w) = weak.upgrade() {
+                w.set_busy(false);
+                w.set_failed(failed);
+                w.set_status(message.into());
+            }
+            main.invoke_finished();
+        });
+    });
     Ok(())
 }
 
@@ -1704,16 +1892,39 @@ fn saved_zoom() -> f32 {
 }
 
 /// `screen`: η οθόνη σε λογικά pixel. Αυτόματα: όσο μεγαλύτερη είναι από 1920×1080, ώστε τα γράμματα να πιάνουν το ίδιο
-/// μέρος της. Ποτέ τόσο που το μικρότερο κύριο παράθυρο (900×480 και η μπάρα του) να μη χωρά.
+/// μέρος της. Ποτέ τόσο που το μικρότερο κύριο παράθυρο (800×480 και η μπάρα του) να μη χωρά.
 fn zoom(chosen: f32, screen: (f32, f32)) -> f32 {
     let automatic = ((screen.0 / 1920.0).min(screen.1 / 1080.0) * 10.0).round() / 10.0;
-    let most = (screen.0 / 900.0).min(screen.1 / 560.0).clamp(1.0, 2.0);
+    let most = (screen.0 / 800.0).min(screen.1 / 560.0).clamp(1.0, 2.0);
     if chosen > 0.0 { chosen } else { automatic }.clamp(1.0, most)
+}
+
+/// Το μικρότερο μέγεθος κάθε παραθύρου: τα min-width και min-height του .slint.
+trait Least: ComponentHandle {
+    const LEAST: (f32, f32);
+}
+impl Least for AppWindow {
+    const LEAST: (f32, f32) = (800.0, 480.0);
+}
+impl Least for DocWindow {
+    const LEAST: (f32, f32) = (640.0, 400.0);
+}
+impl Least for ListWindow {
+    const LEAST: (f32, f32) = (720.0, 320.0);
+}
+impl Least for PartyWindow {
+    const LEAST: (f32, f32) = (760.0, 460.0);
+}
+impl Least for MarkWindow {
+    const LEAST: (f32, f32) = (700.0, 460.0);
+}
+impl Least for FetchWindow {
+    const LEAST: (f32, f32) = (680.0, 520.0);
 }
 
 /// Μέγεθος γραμμάτων και, αν το παράθυρο δεν είναι μεγιστοποιημένο, μέγεθος και θέση ώστε να χωρά ολόκληρο στην οθόνη
 /// (π.χ. 1360×768, ή κλίμακα 125%). `maximize`: αν δεν χωρά, μεγιστοποιείται.
-fn fit<W: ComponentHandle + 'static>(w: &W, maximize: bool) {
+fn fit<W: Least + 'static>(w: &W, maximize: bool) {
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
     // Αλλαγή κλίμακας του συστήματος ή άλλη οθόνη: το Slint ξεχνά τη μεγέθυνση. Το μέγεθος το ορίζει το σύστημα.
     // ponytail: οθόνη με ίδια κλίμακα και άλλη ανάλυση δεν ειδοποιεί· εκεί η μεγέθυνση αλλάζει στο επόμενο άνοιγμα.
@@ -1724,7 +1935,7 @@ fn fit<W: ComponentHandle + 'static>(w: &W, maximize: bool) {
             let _ = slint::spawn_local(async move {
                 let Some(w) = weak.upgrade() else { return };
                 if let Ok(native) = w.window().winit_window().await {
-                    rescale(w.window(), &native);
+                    rescale(w.window(), &native, W::LEAST);
                 }
             });
         }
@@ -1734,7 +1945,7 @@ fn fit<W: ComponentHandle + 'static>(w: &W, maximize: bool) {
     let _ = slint::spawn_local(async move {
         let Some(w) = weak.upgrade() else { return };
         let Ok(native) = w.window().winit_window().await else { return };
-        let ratio = rescale(w.window(), &native);
+        let ratio = rescale(w.window(), &native, W::LEAST);
         if native.is_maximized() {
             return;
         }
@@ -1764,7 +1975,7 @@ fn fit<W: ComponentHandle + 'static>(w: &W, maximize: bool) {
 }
 
 /// Η μεγέθυνση στο παράθυρο, χωρίς να αλλάξει το μέγεθός του. Δίνει πόσες φορές μεγάλωσαν τα περιεχόμενα.
-fn rescale(window: &slint::Window, native: &slint::winit_030::winit::window::Window) -> f32 {
+fn rescale(window: &slint::Window, native: &slint::winit_030::winit::window::Window, least: (f32, f32)) -> f32 {
     use slint::platform::WindowEvent;
     let Some(monitor) = native.current_monitor().or_else(|| native.primary_monitor()) else { return 1.0 };
     if std::env::var_os("SLINT_SCALE_FACTOR").is_some() {
@@ -1773,6 +1984,8 @@ fn rescale(window: &slint::Window, native: &slint::winit_030::winit::window::Win
     let (system, before, size) = (native.scale_factor() as f32, window.scale_factor(), native.inner_size());
     let screen = (monitor.size().width as f32 / system, monitor.size().height as f32 / system);
     let scale_factor = system * zoom(saved_zoom(), screen);
+    // Το Slint ξαναϋπολογίζει το ελάχιστο μόνο όταν αλλάξει η διάταξη: με την παλιά κλίμακα θα κοβόταν το περιεχόμενο.
+    native.set_min_inner_size(Some(slint::winit_030::winit::dpi::PhysicalSize::new(least.0 * scale_factor, least.1 * scale_factor)));
     if (scale_factor - before).abs() < 0.001 {
         return 1.0;
     }
@@ -1790,6 +2003,8 @@ fn fitted(size: (u32, u32), room: (u32, u32)) -> (u32, u32) {
 
 fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, slint::PlatformError> {
     let ui = AppWindow::new()?;
+    ui.set_compact(layout()["compact"].as_bool().unwrap_or(false));
+    ui.on_compact_set(|on| write_layout("compact", on.into()));
     keep_layout(ui.global());
     wire_calendar(ui.global());
     let view = Rc::new(RefCell::new(View::default()));
@@ -1882,6 +2097,21 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
     ui.on_open_party(move |vat| {
         if let Err(e) = open_party(&st, v.borrow().company, &vat) {
             say(&weak.unwrap(), &e, true);
+        }
+    });
+
+    let (weak, st, v) = (ui.as_weak(), state.clone(), view.clone());
+    ui.on_open_mark(move |mark| {
+        if let Err(e) = open_mark(&st, v.borrow().company, &mark) {
+            say(&weak.unwrap(), &e, true);
+        }
+    });
+
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_lookup(move || {
+        let ui = weak.unwrap();
+        if let Err(e) = lookup(&ui, &mut st.borrow_mut()) {
+            say(&ui, &e, true);
         }
     });
 
@@ -2041,6 +2271,7 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
                 }
                 match ui.get_after_login() {
                     FETCH => ui.invoke_fetch(),
+                    LOOKUP => ui.invoke_lookup(),
                     mode => ui.invoke_open_dialog(mode),
                 }
             }
@@ -2099,6 +2330,7 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
             let scrubbed = db::scrub(&st.conn);
             st.documents.iter().filter(|((id, _), _)| *id == c.id).for_each(|(_, w)| drop(w.hide()));
             st.parties.iter().filter(|((id, _), _)| *id == c.id).for_each(|(_, w)| drop(w.hide()));
+            st.marks.iter().filter(|((id, _), _)| *id == c.id).for_each(|(_, w)| drop(w.hide()));
             st.lists.iter().for_each(|w| drop(w.hide())); // δεν ξέρουν εταιρεία
             if let Some((_, w)) = st.fetching.take_if(|(id, _)| *id == c.id) {
                 let _ = w.hide();
@@ -2151,6 +2383,7 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
         st.lists.iter().for_each(|w| fit(w, false));
         st.documents.iter().for_each(|(_, w)| fit(w, false));
         st.parties.iter().for_each(|(_, w)| fit(w, false));
+        st.marks.iter().for_each(|(_, w)| fit(w, false));
         st.fetching.iter().for_each(|(_, w)| fit(w, false));
     });
 
@@ -2182,6 +2415,7 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
             // Τα παράθυρα παραστατικών έδειχναν την προηγούμενη βάση.
             st.documents.iter().for_each(|(_, w)| drop(w.hide()));
             st.parties.iter().for_each(|(_, w)| drop(w.hide()));
+            st.marks.iter().for_each(|(_, w)| drop(w.hide()));
             st.lists.iter().for_each(|w| drop(w.hide()));
             if let Some((_, w)) = st.fetching.take() {
                 let _ = w.hide();
@@ -2222,7 +2456,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         Err(e) => (Connection::open_in_memory().expect("SQLite"), Some(e)),
     };
-    let state = Rc::new(RefCell::new(State { conn, companies: vec![], vault: None, remembered: false, windows: vec![], lists: vec![], documents: vec![], parties: vec![], fetching: None }));
+    let state = Rc::new(RefCell::new(State { conn, companies: vec![], vault: None, remembered: false, windows: vec![], lists: vec![], documents: vec![], parties: vec![], fetching: None, marks: vec![], wanted: None }));
     recall(&mut state.borrow_mut());
     let ui = open_window(&state, None)?;
     let problem = problem.or_else(|| reload_companies(&mut state.borrow_mut()).err());
@@ -2332,7 +2566,7 @@ mod tests {
             .unwrap();
         }
         let companies = db::companies(&conn).unwrap();
-        let shared: Shared = Rc::new(RefCell::new(State { conn, companies, vault: None, remembered: false, windows: vec![], lists: vec![], documents: vec![], parties: vec![], fetching: None }));
+        let shared: Shared = Rc::new(RefCell::new(State { conn, companies, vault: None, remembered: false, windows: vec![], lists: vec![], documents: vec![], parties: vec![], fetching: None, marks: vec![], wanted: None }));
         open_party(&shared, id, "A").unwrap();
         let w = shared.borrow().parties[0].1.clone_strong();
         let shown = || w.get_rows().iter().map(|r| [r.debit, r.credit, r.balance].map(String::from)).collect::<Vec<_>>();

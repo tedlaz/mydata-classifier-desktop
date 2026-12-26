@@ -328,6 +328,24 @@ fn parse_invoice(page: &str, inv: Node) -> Doc {
     }
 }
 
+/// Οι χαρακτηρισμοί μέσα σε ένα παραστατικό ή μία υποβολή, στη μορφή του cls_json. Της σύνοψης μόνο αν δεν έχουν οι
+/// γραμμές: αλλιώς είναι τα ίδια ποσά αθροισμένα.
+pub fn classifications(xml: &str) -> Vec<Value> {
+    let Ok(doc) = Document::parse(xml) else { return vec![] };
+    let names = ["incomeClassification", "expensesClassification", "incomeClassificationDetailData", "expensesClassificationDetailData"];
+    let (total, lines): (Vec<_>, Vec<_>) = doc
+        .descendants()
+        .filter(|n| names.contains(&n.tag_name().name()))
+        .partition(|n| n.parent().is_some_and(|p| is(p, "invoiceSummary")));
+    let read = |n: Node| {
+        let line = n.parent().and_then(|p| full(p, &["lineNumber"])).and_then(|l| l.parse::<i64>().ok());
+        Value::Object(cls_entry(n, Map::from_iter([("line".to_string(), json!(line))])))
+    };
+    let all: Vec<_> = if lines.is_empty() { total } else { lines }.into_iter().map(read).collect();
+    let mode = text(doc.root_element(), &["transactionMode"]);
+    if all.is_empty() && ["1", "2"].contains(&mode.as_str()) { vec![json!({"transaction_mode": mode})] } else { all }
+}
+
 /// MARK → (χαρακτηρισμοί, MARK χαρακτηρισμού) από τις ξεχωριστές υποβολές· η νεότερη αντικαθιστά την παλιά.
 fn submissions(xml: &Document, income: bool, out: &mut ClsMap) {
     let (doc, item, details, data) = if income {

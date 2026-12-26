@@ -1,5 +1,5 @@
 import { Button, ComboBox, LineEdit, Palette, ScrollView, Switch } from "std-widgets.slint";
-import { Chip, Card, Cell, Col, Tone, PdfButton } from "common.slint";
+import { Chip, Card, Cell, Col, Tone, FillButton } from "common.slint";
 
 // `cells`: ποσά με τη σειρά των στηλών. `period` −1 = γραμμή συνόλων, δεν ανοίγει.
 export struct YearRow { label: string, kind: string, income: bool, cells: [string], period: int, current: bool, negative: bool }
@@ -27,14 +27,14 @@ component YearLine inherits FocusScope {
     Rectangle {
         background: touch.has-hover || root.has-focus ? Palette.control-background : root.summary ? Palette.alternate-background : transparent;
         border-width: root.has-focus ? 1px : 0px;
-        border-color: Palette.accent-background;
+        border-color: Palette.foreground;
         accessible-role: button;
         accessible-enabled: !root.summary;
         accessible-label: root.line.label + " " + root.line.kind + ", καθαρή αξία " + root.line.cells[0] + ", ΦΠΑ " + root.line.cells[2];
         accessible-action-default => { if (!root.summary) { root.opened(); } }
         Rectangle { x: 0px; width: 4px; background: tint; }
         // Διαχωρισμός περιόδων.
-        if root.line.income: Rectangle { y: 0px; height: 1px; background: Palette.border; }
+        if root.line.income: Rectangle { y: 0px; height: 1px; background: Tone.line; }
         touch := TouchArea { enabled: !root.summary; mouse-cursor: pointer; clicked => { root.opened(); } }
         HorizontalLayout {
             padding-left: 10px;
@@ -106,7 +106,7 @@ component E3Row inherits Rectangle {
     in property <E3Line> line;
     callback opened();
     background: root.line.style == 0 ? Tone.soft(root.line.tone) : root.line.asset ? Tone.soft(2) : root.line.style == 2 ? Palette.alternate-background : transparent;
-    Rectangle { y: 0px; height: root.line.style == 2 ? 2px : 1px; background: root.line.style == 2 ? Tone.ink(root.line.tone) : Palette.border; opacity: root.line.style == 2 ? 1 : 0.5; }
+    Rectangle { y: 0px; height: root.line.style == 2 ? 2px : 1px; background: root.line.style == 2 ? Tone.ink(root.line.tone) : Tone.line; opacity: root.line.style == 2 ? 1 : 0.5; }
     if root.line.style == 0: Rectangle { x: 0px; width: 5px; background: Tone.ink(root.line.tone); }
     HorizontalLayout {
         padding-left: 14px; padding-right: 0px;
@@ -157,8 +157,8 @@ component E3View inherits ScrollView {
                 padding: 1px;
                 Rectangle {
                     height: 36px;
-                    background: Tone.ink(4);
-                    Cell { x: 14px; width: parent.width - 14px; height: 100%; text: data.title; color: Tone.on-ink; font-size: 15px; font-weight: 700; }
+                    background: Tone.fill(4);
+                    Cell { x: 14px; width: parent.width - 14px; height: 100%; text: data.title; color: Tone.on-fill; font-size: 15px; font-weight: 700; }
                 }
                 HorizontalLayout {
                     height: 32px;
@@ -210,13 +210,13 @@ export component YearPage inherits VerticalLayout {
     HorizontalLayout {
         spacing: 8px;
         ComboBox { width: 100px; accessible-label: "Έτος"; model: root.years; current-index <=> root.year; selected => { root.changed(); } }
-        Button { text: "Ανά μήνα"; primary: root.tab == 0 && !root.quarterly; clicked => { root.tab = 0; root.quarterly = false; root.changed(); } }
-        Button { text: "Ανά τρίμηνο"; primary: root.tab == 0 && root.quarterly; clicked => { root.tab = 0; root.quarterly = true; root.changed(); } }
-        Button { text: "Ανάλυση Ε3"; primary: root.tab == 1; clicked => { root.tab = 1; } }
+        FillButton { text: "Ανά μήνα"; primary: root.tab == 0 && !root.quarterly; clicked => { root.tab = 0; root.quarterly = false; root.changed(); } }
+        FillButton { text: "Ανά τρίμηνο"; primary: root.tab == 0 && root.quarterly; clicked => { root.tab = 0; root.quarterly = true; root.changed(); } }
+        FillButton { text: "Ανάλυση Ε3"; primary: root.tab == 1; clicked => { root.tab = 1; } }
         Rectangle { width: 8px; }
         if root.tab == 0: Switch { text: "Και τα αχαρακτήριστα (" + root.unclassified-count + ")"; checked <=> root.unclassified; toggled => { root.changed(); } }
         Rectangle { horizontal-stretch: 1; }
-        if root.tab == 1: PdfButton { clicked => { root.save(); } }
+        if root.tab == 1: FillButton { tone: 8; label: "Αποθήκευση σε PDF"; clicked => { root.save(); } }
     }
     if root.tab == 1: E3View { vertical-stretch: 1; data: root.e3; opened(i) => { root.account-opened(i); } }
     if root.tab == 0: HorizontalLayout {
@@ -244,16 +244,16 @@ export component YearPage inherits VerticalLayout {
                 for f[i] in root.profit: Rectangle {
                     preferred-width: 0px;
                     horizontal-stretch: 1;
-                    background: i == root.profit.length - 1 ? Tone.ink(f.tone) : transparent;
+                    background: i == root.profit.length - 1 ? Tone.fill(f.tone) : transparent;
                     VerticalLayout {
                         padding: 8px; padding-left: 12px;
                         spacing: 2px;
-                        Text { text: f.label; font-size: 12px; overflow: elide; color: i == root.profit.length - 1 ? Tone.on-ink : Palette.foreground; }
-                        Text { text: f.value; font-size: i == root.profit.length - 1 ? 20px : 16px; font-weight: 700; color: i == root.profit.length - 1 ? Tone.on-ink : Tone.ink(f.tone); }
+                        Text { text: f.label; font-size: 12px; overflow: elide; color: i == root.profit.length - 1 ? Tone.on-fill : Palette.foreground; }
+                        Text { text: f.value; font-size: i == root.profit.length - 1 ? 20px : 16px; font-weight: 700; color: i == root.profit.length - 1 ? Tone.on-fill : Tone.ink(f.tone); }
                     }
                 }
             }
-            Rectangle { height: 1px; background: Palette.border; }
+            Rectangle { height: 1px; background: Tone.line; }
             HorizontalLayout {
                 padding: 6px; padding-left: 12px; padding-right: 12px;
                 spacing: 16px;
@@ -276,7 +276,7 @@ export component YearPage inherits VerticalLayout {
                 Cell { width: 60px; text: "Είδος"; font-weight: 600; }
                 for c in root.columns: Cell { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; right: true; text: c; font-weight: 600; }
             }
-            Rectangle { height: 1px; background: Palette.border; }
+            Rectangle { height: 1px; background: Tone.line; }
             ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
@@ -392,11 +392,11 @@ component AgreementTable inherits Card {
         alignment: start;
         Rectangle {
             height: 36px;
-            background: Tone.ink(root.tone);
+            background: Tone.fill(root.tone);
             HorizontalLayout {
                 padding-left: 12px; padding-right: 8px;
                 spacing: 12px;
-                Text { horizontal-stretch: 1; text: root.title; color: Tone.on-ink; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                Text { horizontal-stretch: 1; text: root.title; color: Tone.on-fill; font-size: 15px; font-weight: 700; vertical-alignment: center; }
                 if data.rows.length > 0: VerticalLayout {
                     alignment: center;
                     Rectangle {
@@ -438,7 +438,7 @@ component AgreementTable inherits Card {
             }
         }
         for r[i] in data.rows: Rectangle {
-            Rectangle { y: 0px; height: 1px; background: Palette.border; opacity: 0.5; }
+            Rectangle { y: 0px; height: 1px; background: Tone.line; opacity: 0.5; }
             HorizontalLayout {
                 VerticalLayout {
                     horizontal-stretch: 1; min-width: root.name-width; preferred-width: root.name-width;
@@ -510,15 +510,15 @@ export component VatPage inherits VerticalLayout {
         ComboBox { width: 100px; accessible-label: "Έτος"; model: root.years; current-index <=> root.year; selected => { root.moved(); } }
         ComboBox { width: 130px; accessible-label: "Περίοδος"; model: root.periods; current-index <=> root.period; selected => { root.moved(); } }
         Rectangle { width: 6px; }
-        Button { text: "Έντυπο Φ2"; primary: root.tab == 0; clicked => { root.tab = 0; } }
-        Button { text: "Συμφωνία Φ2"; primary: root.tab == 1; clicked => { root.tab = 1; } }
+        FillButton { text: "Έντυπο Φ2"; primary: root.tab == 0; clicked => { root.tab = 0; } }
+        FillButton { text: "Συμφωνία Φ2"; primary: root.tab == 1; clicked => { root.tab = 1; } }
         Rectangle { horizontal-stretch: 1; }
         if root.tab == 1: Text { text: root.range; vertical-alignment: center; horizontal-stretch: 0; }
         if root.tab == 0: Text { text: root.narrow ? "401" : "401 πιστωτικό προηγ."; min-width: 28px; overflow: elide; vertical-alignment: center; horizontal-stretch: 0; }
         if root.tab == 0: LineEdit { width: 120px; accessible-label: "Κωδικός 401, πιστωτικό προηγούμενης περιόδου, κενό για αυτόματα"; placeholder-text: "αυτ. " + root.auto-credit; text <=> root.credit; edited => { root.changed(); } }
         if root.tab == 0: Text { text: root.narrow ? "483" : "483 χρεωστικό ≤30 €"; min-width: 28px; overflow: elide; vertical-alignment: center; horizontal-stretch: 0; }
         if root.tab == 0: LineEdit { width: 110px; accessible-label: "Κωδικός 483, χρεωστικό έως 30 ευρώ, κενό για αυτόματα"; placeholder-text: "αυτ. " + root.auto-debit; text <=> root.debit; edited => { root.changed(); } }
-        PdfButton { clicked => { root.save(); } }
+        FillButton { tone: 8; label: "Αποθήκευση σε PDF"; clicked => { root.save(); } }
     }
     if root.tab == 1: scroll := ScrollView {
         vertical-stretch: 1;

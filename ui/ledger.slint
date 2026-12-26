@@ -1,5 +1,5 @@
 import { Button, ComboBox, LineEdit, ListView, Palette, Switch } from "std-widgets.slint";
-import { Card, Cell, Chip, Col, FormRow, PdfButton, Tone, Totals, Value } from "common.slint";
+import { Card, Cell, Chip, Col, FormRow, FillButton, Tone, Totals, Value } from "common.slint";
 import { DateField } from "date.slint";
 
 // tone: 1 έσοδο, 2 έξοδο, 9 είσπραξη ή πληρωμή, 0 μεταφορά. side: 1 μας οφείλει, 2 οφείλουμε, 0 μηδέν.
@@ -97,8 +97,8 @@ component LedgerTable inherits Card {
                 for row[i] in root.rows: Rectangle {
                     height: 28px;
                     property <bool> chosen: root.selected == i;
-                    property <color> ink: chosen ? Palette.accent-foreground : Palette.foreground;
-                    background: chosen ? Palette.accent-background : touch.has-hover ? Palette.control-background : mod(i, 2) == 1 ? Palette.alternate-background : transparent;
+                    property <color> ink: Palette.foreground;
+                    background: chosen ? Tone.pick : touch.has-hover ? Palette.control-background : mod(i, 2) == 1 ? Palette.alternate-background : transparent;
                     accessible-role: list-item;
                     accessible-label: row.date + " " + row.what + " " + row.number + " " + row.method + " χρέωση " + row.debit + " πίστωση " + row.credit + " υπόλοιπο " + row.balance;
                     accessible-item-selected: chosen;
@@ -123,7 +123,7 @@ component LedgerTable inherits Card {
                 }
             }
         }
-        Rectangle { height: 1px; background: Palette.border; }
+        Rectangle { height: 1px; background: Tone.line; }
         HorizontalLayout {
             height: 32px;
             padding-left: 10px;
@@ -214,7 +214,7 @@ export component PartyWindow inherits Window {
             }
             VerticalLayout {
                 alignment: center;
-                PdfButton { enabled: root.rows.length > 0; clicked => { root.save(); } }
+                FillButton { tone: 8; label: "Αποθήκευση σε PDF"; enabled: root.rows.length > 0; clicked => { root.save(); } }
             }
         }
         HorizontalLayout {
@@ -260,7 +260,7 @@ export component PartyWindow inherits Window {
                 background: Palette.background;
                 border-radius: 8px;
                 border-width: 1px;
-                border-color: Palette.border;
+                border-color: Tone.line;
                 box := VerticalLayout {
                     padding: 20px;
                     spacing: 10px;
@@ -281,7 +281,7 @@ export component PartyWindow inherits Window {
                         if root.form.id != 0: Button { text: root.sure ? "Σίγουρα; Διαγραφή" : "Διαγραφή"; clicked => { if (root.sure) { root.delete-payment(); } else { root.sure = true; } } }
                         Rectangle { horizontal-stretch: 1; }
                         Button { text: "Άκυρο"; clicked => { root.form-open = false; } }
-                        Button { text: "Αποθήκευση"; primary: true; clicked => { root.save-payment(); } }
+                        FillButton { text: "Αποθήκευση"; clicked => { root.save-payment(); } }
                     }
                 }
             }
@@ -421,8 +421,8 @@ export component PartiesPage inherits VerticalLayout {
                     for row[i] in root.rows: Rectangle {
                         height: 28px;
                         property <bool> chosen: row.marked;
-                        property <color> ink: chosen ? Palette.accent-foreground : Palette.foreground;
-                        background: chosen ? Palette.accent-background : touch.has-hover ? Palette.control-background : mod(i, 2) == 1 ? Palette.alternate-background : transparent;
+                        property <color> ink: Palette.foreground;
+                        background: chosen ? Tone.pick : touch.has-hover ? Palette.control-background : mod(i, 2) == 1 ? Palette.alternate-background : transparent;
                         accessible-role: list-item;
                         accessible-label: row.name + " " + row.vat + " χρέωση " + row.debit + " πίστωση " + row.credit + " υπόλοιπο " + row.balance;
                         accessible-item-selected: chosen;
@@ -464,7 +464,7 @@ export component PartiesPage inherits VerticalLayout {
                     }
                 }
             }
-            Rectangle { height: 1px; background: Palette.border; }
+            Rectangle { height: 1px; background: Tone.line; }
             HorizontalLayout {
                 height: 32px;
                 padding-left: 10px;

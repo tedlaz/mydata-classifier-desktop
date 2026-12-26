@@ -1,5 +1,5 @@
 import { Button, ComboBox, LineEdit, Palette, ScrollView, Spinner, Switch } from "std-widgets.slint";
-import { Col, DocTable, Field, FieldList, FormRow, Row, Tone, Totals } from "common.slint";
+import { Col, DocTable, Field, FieldList, FillButton, FormRow, Row, Tone, Totals } from "common.slint";
 import { Agreement, Area, E3Line, E3Page, E3Result, Figure, Mark, Stroke, VatPage, YearPage, YearRow } from "reports.slint";
 import { DocWindow, ListWindow, Node } from "windows.slint";
 import { LedgerRow, PartiesPage, PartyRow, PartyWindow, PaymentForm } from "ledger.slint";
@@ -7,23 +7,31 @@ import { Paper } from "paper.slint";
 import { Preview } from "preview.slint";
 import { FetchWindow } from "fetch.slint";
 import { Settings, SettingsPage } from "settings.slint";
+import { ArchiveCard, ArchiveRow, HistoryPage, MarkWindow } from "history.slint";
 import { Calendar, DateField, Day } from "date.slint";
-export { DocWindow, ListWindow, PartyWindow, FetchWindow, Calendar, Col }
+export { DocWindow, ListWindow, PartyWindow, FetchWindow, MarkWindow, Calendar, Col }
 
 export struct CompanyForm { name: string, vat: string, user-id: string, key: string, prod: bool, quarterly: bool }
 
-component MenuItem inherits Rectangle {
+component SideItem inherits Rectangle {
     in property <string> text;
+    in property <image> icon;
     in property <bool> active;
     in property <int> tone;
     in property <bool> enabled: true;
     in property <bool> short;
+    // Μόνο το εικονίδιο· το κείμενο το δείχνει το παράθυρο δίπλα του (hovered).
+    in property <bool> compact;
     callback clicked();
-    height: root.short ? 29px : 34px;
-    border-radius: 4px;
+    // Κείμενο, μέση της γραμμής, και αν το δείχνει το ποντίκι ή το Tab, ή μόλις έφυγε.
+    callback hovered(string, length, bool);
+    property <bool> pointed: touch.has-hover || keys.has-focus;
+    changed pointed => { root.hovered(root.text, root.absolute-position.y + root.height / 2, root.pointed); }
+    height: root.short ? 29px : 36px;
+    border-radius: 6px;
     border-width: keys.has-focus ? 2px : 0px;
     border-color: Palette.foreground;
-    background: root.active ? Tone.ink(root.tone) : touch.has-hover && root.enabled ? Palette.control-background : transparent;
+    background: root.active ? Tone.soft(root.tone) : touch.has-hover && root.enabled ? Palette.control-background : transparent;
     opacity: root.enabled ? 1 : 0.5;
     accessible-role: button;
     accessible-label: root.text;
@@ -39,29 +47,51 @@ component MenuItem inherits Rectangle {
             reject
         }
     }
-    if root.tone > 0: Rectangle { x: 10px; width: 9px; height: 9px; border-radius: 4.5px; background: root.active ? Tone.on-ink : Tone.ink(root.tone); }
-    Text { x: 28px; width: parent.width - 36px; height: 100%; vertical-alignment: center; overflow: elide; text: root.text; color: root.active ? Tone.on-ink : Palette.foreground; }
+    if root.active: Rectangle { x: 0px; width: 3px; height: root.height - 14px; border-radius: 1.5px; background: Tone.ink(root.tone); }
+    Image { x: root.compact ? (root.width - self.width) / 2 : 10px; width: 20px; height: 20px; source: root.icon; colorize: Tone.ink(root.tone); }
+    if !root.compact: Text { x: 40px; width: parent.width - 46px; height: 100%; vertical-alignment: center; overflow: elide; text: root.text; font-weight: root.active ? 700 : 400; color: root.active ? Tone.ink(root.tone) : Palette.foreground; }
 }
 
-component MenuTitle inherits Text { in property <bool> short; height: root.short ? 20px : 26px; vertical-alignment: bottom; font-size: 12px; font-weight: 600; opacity: 0.7; }
+component SideTitle inherits Rectangle {
+    in property <string> text;
+    in property <bool> short;
+    in property <bool> compact;
+    height: root.compact ? (root.short ? 5px : 13px) : root.short ? 20px : 26px;
+    if root.compact: Rectangle { height: 1px; background: Tone.line; }
+    if !root.compact: Text { x: 2px; y: parent.height - self.height - 2px; text: root.text; font-size: 12px; font-weight: 600; opacity: 0.7; }
+}
 
 export component AppWindow inherits Window {
     title: root.titles[root.page] + (root.has-company ? " — " + root.companies[root.company] : "") + " — myDATA";
     icon: @image-url("icon.png");
     preferred-width: 1280px;
     preferred-height: 780px;
-    min-width: 900px;
+    min-width: 800px;
     min-height: 480px;
     background: Palette.background;
 
     // Μικρή οθόνη (π.χ. 1360×768 με κλίμακα 125%): ο χώρος πηγαίνει στα δεδομένα.
-    property <bool> narrow: root.width < 1180px;
+    // Όσο χώρο αφήνει το μενού: στενή στήλη εικονιδίων ή ολόκληρο.
+    property <bool> narrow: root.width < (root.mini ? 1014px : 1180px);
     property <bool> short: root.height < 600px;
 
-    // 0 έσοδα, 1 έξοδα, 2 συνοπτικό βιβλίο, 3 Φ2, 4 εταιρείες και βάση, 5 πελάτες, 6 προμηθευτές
+    // Μενού μόνο με εικονίδια, και η ετικέτα δίπλα σε αυτό που δείχνει το ποντίκι.
+    in-out property <bool> compact;
+    // Σε μικρό παράθυρο γίνεται μόνο του.
+    property <bool> mini: root.compact || root.width < 900px;
+    property <string> hint;
+    property <length> hint-y;
+    callback compact-set(bool);
+    // Το επόμενο εικονίδιο μπορεί να μίλησε πριν φύγει το προηγούμενο.
+    function point(text: string, y: length, on: bool) {
+        if (on) { root.hint = text; root.hint-y = y; } else if (root.hint == text) { root.hint = ""; }
+    }
+    function set-compact(on: bool) { root.hint = ""; root.compact = on; root.compact-set(on); }
+
+    // 0 έσοδα, 1 έξοδα, 2 συνοπτικό βιβλίο, 3 Φ2, 4 εταιρείες και βάση, 5 πελάτες, 6 προμηθευτές, 7 myDATA λοιπά
     in-out property <int> page;
-    property <[string]> titles: ["Βιβλίο εσόδων", "Βιβλίο εξόδων", "Συνοπτικό βιβλίο", "Δήλωση ΦΠΑ (Φ2)", "Εταιρεία και βάση", "Πελάτες", "Προμηθευτές"];
-    property <[int]> tones: [1, 2, 4, 3, 0, 1, 2];
+    property <[string]> titles: ["Βιβλίο εσόδων", "Βιβλίο εξόδων", "Συνοπτικό βιβλίο", "Δήλωση ΦΠΑ (Φ2)", "Εταιρεία και βάση", "Πελάτες", "Προμηθευτές", "myDATA λοιπά"];
+    property <[int]> tones: [1, 2, 4, 3, 0, 1, 2, 7];
     in property <[string]> companies;
     in-out property <int> company: -1;
     // Το ComboBox γυρίζει στο 0 και με άδεια λίστα.
@@ -113,6 +143,16 @@ export component AppWindow inherits Window {
     in-out property <int> closing-method;
     in property <[string]> payment-methods;
 
+    in property <int> archive-total;
+    in property <[string]> archive-years;
+    in-out property <int> archive-year;
+    in property <[ArchiveCard]> archive-cards;
+    in-out property <int> archive-category: -1;
+    in property <[ArchiveRow]> archive-rows;
+    in property <int> archive-count;
+    in property <string> archive-sum;
+    in-out property <int> archive-selected: -1;
+
     in-out property <int> vat-year;
     in property <[string]> vat-periods;
     in-out property <int> vat-period;
@@ -159,6 +199,8 @@ export component AppWindow inherits Window {
     callback select(int);
     callback open-document(int);
     callback open-party(string);
+    callback open-mark(string);
+    callback lookup();
     callback settle-party(PartyRow);
     callback pick-party(int, bool, bool);
     callback pick-all-parties();
@@ -185,6 +227,7 @@ export component AppWindow inherits Window {
 
     function go(page: int) {
         if (root.page != page) { root.selected = -1; root.party-selected = -1; }
+        if (page == 7) { root.archive-category = -1; root.archive-selected = -1; }
         root.page = page;
         root.reload();
     }
@@ -193,37 +236,66 @@ export component AppWindow inherits Window {
         // Με x, ώστε το πλάτος του παραθύρου (narrow, short) να μην εξαρτάται από τη διάταξη.
         x: 0px;
         Rectangle {
-            width: root.narrow ? 196px : 210px;
+            width: root.mini ? 52px : root.narrow ? 204px : 218px;
             background: Palette.alternate-background;
             VerticalLayout {
-                padding: 12px;
+                padding: root.mini ? 8px : 12px;
                 spacing: root.short ? 2px : 4px;
-                Text { text: "myDATA"; font-size: 20px; font-weight: 700; }
-                Rectangle { height: 4px; }
-                ComboBox {
+                if root.width >= 900px: HorizontalLayout {
+                    if !root.mini: Text { horizontal-stretch: 1; text: "myDATA"; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle {
+                        width: 36px;
+                        height: root.short ? 29px : 36px;
+                        SideItem { compact: true; short: root.short; icon: @image-url("icons/menu.svg"); text: root.compact ? "Άνοιγμα μενού" : "Σύμπτυξη μενού"; clicked => { root.set-compact(!root.compact); } hovered(text, y, on) => { root.point(text, y, on); } }
+                    }
+                }
+                // Στη στενή στήλη η λίστα εταιρειών ανοίγει από το εικονίδιο.
+                if root.mini: SideItem {
+                    compact: true;
+                    short: root.short;
+                    icon: @image-url("icons/company.svg");
+                    text: root.has-company ? root.companies[root.company] : "Καμία εταιρεία";
+                    enabled: root.companies.length > 0;
+                    clicked => { root.hint = ""; choices.show({ x: self.width + 4px, y: 0px }); }
+                    hovered(text, y, on) => { root.point(text, y, on); }
+                    choices := ContextMenuArea {
+                        x: 0px; y: 0px; width: 0px; height: 0px;
+                        Menu {
+                            for name[i] in root.companies: MenuItem {
+                                title: name;
+                                checkable: true;
+                                checked: i == root.company;
+                                activated => { root.company = i; root.company-changed(); }
+                            }
+                        }
+                    }
+                }
+                if !root.mini: ComboBox {
                     accessible-label: "Εταιρεία";
                     enabled: root.companies.length > 0;
                     model: root.companies;
                     current-index <=> root.company;
                     selected => { root.company-changed(); }
                 }
-                MenuTitle { short: root.short; text: "Βιβλία"; }
-                MenuItem { short: root.short; text: "Βιβλίο εσόδων"; active: root.page == 0; tone: 1; clicked => { root.go(0); } }
-                MenuItem { short: root.short; text: "Βιβλίο εξόδων"; active: root.page == 1; tone: 2; clicked => { root.go(1); } }
-                MenuTitle { short: root.short; text: "Συναλλασσόμενοι"; }
-                MenuItem { short: root.short; text: "Πελάτες"; active: root.page == 5; tone: 1; clicked => { root.go(5); } }
-                MenuItem { short: root.short; text: "Προμηθευτές"; active: root.page == 6; tone: 2; clicked => { root.go(6); } }
-                MenuTitle { short: root.short; text: "Αναλύσεις"; }
-                MenuItem { short: root.short; text: "Συνοπτικό βιβλίο"; active: root.page == 2; tone: 4; clicked => { root.go(2); } }
-                MenuItem { short: root.short; text: "Δήλωση ΦΠΑ (Φ2)"; active: root.page == 3; tone: 3; clicked => { root.go(3); } }
-                MenuTitle { short: root.short; text: "Ρυθμίσεις"; }
-                MenuItem { short: root.short; text: "Εταιρεία και βάση"; active: root.page == 4; clicked => { root.go(4); } }
+                SideTitle { compact: root.mini; short: root.short; text: "Βιβλία"; }
+                SideItem { compact: root.mini; short: root.short; icon: @image-url("icons/income.svg"); text: "Βιβλίο εσόδων"; active: root.page == 0; tone: 1; clicked => { root.go(0); } hovered(text, y, on) => { root.point(text, y, on); } }
+                SideItem { compact: root.mini; short: root.short; icon: @image-url("icons/expense.svg"); text: "Βιβλίο εξόδων"; active: root.page == 1; tone: 2; clicked => { root.go(1); } hovered(text, y, on) => { root.point(text, y, on); } }
+                SideTitle { compact: root.mini; short: root.short; text: "Συναλλασσόμενοι"; }
+                SideItem { compact: root.mini; short: root.short; icon: @image-url("icons/customers.svg"); text: "Πελάτες"; active: root.page == 5; tone: 1; clicked => { root.go(5); } hovered(text, y, on) => { root.point(text, y, on); } }
+                SideItem { compact: root.mini; short: root.short; icon: @image-url("icons/suppliers.svg"); text: "Προμηθευτές"; active: root.page == 6; tone: 2; clicked => { root.go(6); } hovered(text, y, on) => { root.point(text, y, on); } }
+                SideTitle { compact: root.mini; short: root.short; text: "Αναλύσεις"; }
+                SideItem { compact: root.mini; short: root.short; icon: @image-url("icons/yearly.svg"); text: "Συνοπτικό βιβλίο"; active: root.page == 2; tone: 4; clicked => { root.go(2); } hovered(text, y, on) => { root.point(text, y, on); } }
+                SideItem { compact: root.mini; short: root.short; icon: @image-url("icons/vat.svg"); text: "Δήλωση ΦΠΑ (Φ2)"; active: root.page == 3; tone: 3; clicked => { root.go(3); } hovered(text, y, on) => { root.point(text, y, on); } }
+                SideItem { compact: root.mini; short: root.short; icon: @image-url("icons/archive.svg"); text: "myDATA λοιπά"; active: root.page == 7; tone: 7; clicked => { root.go(7); } hovered(text, y, on) => { root.point(text, y, on); } }
+                SideTitle { compact: root.mini; short: root.short; text: "Ρυθμίσεις"; }
+                SideItem { compact: root.mini; short: root.short; icon: @image-url("icons/settings.svg"); text: "Εταιρεία και βάση"; active: root.page == 4; tone: 0; clicked => { root.go(4); } hovered(text, y, on) => { root.point(text, y, on); } }
                 Rectangle { vertical-stretch: 1; }
-                MenuItem { short: root.short; text: "Ανάκτηση παραστατικών"; enabled: root.has-company; clicked => { root.fetch(); } }
-                MenuItem { short: root.short; text: "Νέο παράθυρο"; enabled: !root.no-database; clicked => { root.new-window(); } }
+                Rectangle { height: 1px; background: Tone.line; }
+                SideItem { compact: root.mini; short: root.short; icon: @image-url("icons/fetch.svg"); text: "Ανάκτηση παραστατικών"; tone: 9; enabled: root.has-company; clicked => { root.fetch(); } hovered(text, y, on) => { root.point(text, y, on); } }
+                SideItem { compact: root.mini; short: root.short; icon: @image-url("icons/window.svg"); text: "Νέο παράθυρο"; tone: 0; enabled: !root.no-database; clicked => { root.new-window(); } hovered(text, y, on) => { root.point(text, y, on); } }
             }
         }
-        Rectangle { width: 1px; background: Palette.border; }
+        Rectangle { width: 1px; background: Tone.line; }
         VerticalLayout {
             horizontal-stretch: 1;
             padding: 12px;
@@ -271,7 +343,7 @@ export component AppWindow inherits Window {
                         // Σύρσιμο πάνω-κάτω: ύψος της προεπισκόπησης.
                         Rectangle {
                             height: 12px;
-                            Rectangle { width: 56px; height: 4px; border-radius: 2px; background: split.has-hover || split.pressed ? Tone.ink(6) : Palette.border; }
+                            Rectangle { width: 56px; height: 4px; border-radius: 2px; background: split.has-hover || split.pressed ? Tone.ink(6) : Tone.line; }
                             split := TouchArea {
                                 mouse-cursor: row-resize;
                                 pointer-event(e) => { if (e.kind == PointerEventKind.up) { Col.preview-set(Col.preview); } }
@@ -342,7 +414,7 @@ export component AppWindow inherits Window {
                 // Οι χειροκίνητες τιμές αφορούν μία περίοδο.
                 moved => { root.vat-credit = ""; root.vat-debit = ""; root.reload(); }
             }
-            if root.page >= 5: PartiesPage {
+            if root.page == 5 || root.page == 6: PartiesPage {
                 vertical-stretch: 1;
                 customers: root.page == 5;
                 narrow: root.narrow;
@@ -362,6 +434,21 @@ export component AppWindow inherits Window {
                 picked(i, toggle, range) => { root.pick-party(i, toggle, range); }
                 pick-all => { root.pick-all-parties(); }
                 close-all => { root.open-closing(); }
+            }
+            if root.page == 7: HistoryPage {
+                vertical-stretch: 1;
+                narrow: root.narrow;
+                total: root.archive-total;
+                years: root.archive-years;
+                year <=> root.archive-year;
+                cards: root.archive-cards;
+                category <=> root.archive-category;
+                rows: root.archive-rows;
+                count: root.archive-count;
+                sum: root.archive-sum;
+                selected <=> root.archive-selected;
+                changed => { root.reload(); }
+                opened(mark) => { root.open-mark(mark); }
             }
             if root.page == 4: SettingsPage {
                 vertical-stretch: 1;
@@ -385,9 +472,19 @@ export component AppWindow inherits Window {
                 height: 20px;
                 spacing: 8px;
                 if root.busy: Spinner { width: 18px; height: 18px; indeterminate: true; }
-                Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; vertical-alignment: center; overflow: elide; text: root.status; color: root.failed ? (Palette.color-scheme == ColorScheme.dark ? #ff99a4 : #b3261e) : Palette.foreground; accessible-role: text; }
+                Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; vertical-alignment: center; overflow: elide; text: root.status; color: root.failed ? Tone.ink(8) : Palette.foreground; accessible-role: text; }
             }
         }
+    }
+
+    if root.mini && root.hint != "": Rectangle {
+        x: 56px;
+        y: root.hint-y - self.height / 2;
+        width: hint-text.preferred-width + 20px;
+        height: 28px;
+        border-radius: 4px;
+        background: Palette.foreground;
+        hint-text := Text { text: root.hint; color: Palette.background; font-weight: 600; }
     }
 
     if root.dialog != 0: Rectangle {
@@ -404,7 +501,7 @@ export component AppWindow inherits Window {
                 background: Palette.background;
                 border-radius: 8px;
                 border-width: 1px;
-                border-color: Palette.border;
+                border-color: Tone.line;
                 box := VerticalLayout {
                     padding: 20px;
                     spacing: 12px;
@@ -451,15 +548,15 @@ export component AppWindow inherits Window {
                         FormRow { label: "Ημερομηνία"; DateField { label: "Ημερομηνία"; text <=> root.closing-date; } }
                         FormRow { label: "Μέσο"; ComboBox { accessible-label: "Μέσο"; model: root.payment-methods; current-index <=> root.closing-method; } }
                     }
-                    if root.form-error != "": Text { wrap: word-wrap; text: root.form-error; color: Palette.color-scheme == ColorScheme.dark ? #ff99a4 : #b3261e; }
+                    if root.form-error != "": Text { wrap: word-wrap; text: root.form-error; color: Tone.ink(8); }
                     HorizontalLayout {
                         spacing: 8px;
                         Rectangle { horizontal-stretch: 1; }
                         Button { text: "Άκυρο"; clicked => { root.dialog = 0; } }
-                        if root.dialog <= 2: Button { text: "Αποθήκευση"; primary: true; enabled: !root.busy; clicked => { root.save-company(); } }
+                        if root.dialog <= 2: FillButton { text: "Αποθήκευση"; enabled: !root.busy; clicked => { root.save-company(); } }
                         if root.dialog == 6: Button { text: "Οριστική διαγραφή"; enabled: !root.busy && root.delete-confirm != ""; clicked => { root.delete-company(); } }
-                        if root.dialog == 7: Button { text: root.closing-count == 1 ? "Καταχώριση 1 κίνησης" : "Καταχώριση " + root.closing-count + " κινήσεων"; primary: true; enabled: root.closing-count > 0; clicked => { root.close-parties(); } }
-                        if root.login-dialog: Button { text: root.dialog == 3 ? "Ξεκλείδωμα" : "Δημιουργία"; primary: true; clicked => { root.login(); } }
+                        if root.dialog == 7: FillButton { text: root.closing-count == 1 ? "Καταχώριση 1 κίνησης" : "Καταχώριση " + root.closing-count + " κινήσεων"; enabled: root.closing-count > 0; clicked => { root.close-parties(); } }
+                        if root.login-dialog: FillButton { text: root.dialog == 3 ? "Ξεκλείδωμα" : "Δημιουργία"; clicked => { root.login(); } }
                     }
                 }
             }

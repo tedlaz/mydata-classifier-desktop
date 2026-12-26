@@ -170,6 +170,14 @@ pub const LABELS: Names = &[
     ("completeShippingBranch", "Εγκατάσταση ολοκλήρωσης"),
     ("downloadingInvoiceUrl", "URL λήψης"),
     ("invoiceUrl", "URL παραστατικού"),
+    ("invoiceMark", "ΜΑΡΚ παραστατικού"),
+    ("classificationMark", "ΜΑΡΚ χαρακτηρισμού"),
+    ("cancellationMark", "ΜΑΡΚ ακύρωσης"),
+    ("cancellationDate", "Ημ/νία ακύρωσης"),
+    ("invoicesExpensesClassificationDetails", "Χαρακτηρισμός εξόδων, γραμμή"),
+    ("invoicesIncomeClassificationDetails", "Χαρακτηρισμός εσόδων, γραμμή"),
+    ("expensesClassificationDetailData", "Χαρακτηρισμός"),
+    ("incomeClassificationDetailData", "Χαρακτηρισμός"),
 ];
 pub const CLS_TYPES: Names = &[
     ("E3_101", "Εμπορεύματα έναρξης"),
