@@ -42,6 +42,8 @@ const FETCH: i32 = 5;
 const DELETE: i32 = 6;
 /// Λήψη ενός παραστατικού για την Ανάλυση MARK (μόνο ως επόμενη ενέργεια).
 const LOOKUP: i32 = 8;
+/// Λήψη στο άνοιγμα της εφαρμογής (μόνο ως επόμενη ενέργεια).
+const STARTUP: i32 = 9;
 const NO_XML: &str = "Δεν υπάρχει αποθηκευμένο XML (τοπική εγγραφή του mydata-classifier).";
 const BAD_DATES: &str = "Δώσε έγκυρες ημερομηνίες (ηη/μμ/εεεε), με το «Από» πριν από το «Έως».";
 
@@ -1752,7 +1754,7 @@ fn open_fetch(ui: &AppWindow, shared: &Shared, state: &mut State, company: &Comp
             let company = st.companies.iter().find(|c| c.id == id).ok_or("Η εταιρεία δεν υπάρχει πια στη βάση.")?;
             // Αν έκλεισε το παράθυρο που άνοιξε τη φόρμα, συνεχίζει με όποιο είναι ανοιχτό.
             let ui = main.upgrade().filter(|u| u.window().is_visible()).or_else(|| st.windows.iter().find(|u| u.window().is_visible()).map(|u| u.clone_strong()));
-            fetch(&ui.ok_or("Άνοιξε πρώτα το κύριο παράθυρο.")?, &w, &st, company.clone(), job, today)
+            fetch(&ui.ok_or("Άνοιξε πρώτα το κύριο παράθυρο.")?, Some(&w), &st, std::slice::from_ref(company), job, today)
         });
         if let Err(e) = started {
             w.set_failed(true);
@@ -1765,24 +1767,58 @@ fn open_fetch(ui: &AppWindow, shared: &Shared, state: &mut State, company: &Comp
     Ok(())
 }
 
-/// Ανάκτηση στο παρασκήνιο: παραστατικά → βάση → οθόνη, και μετά οι επωνυμίες που λείπουν.
-fn fetch(ui: &AppWindow, form: &FetchWindow, state: &State, company: Company, job: Job, today: NaiveDate) -> Result<(), String> {
+/// Λήψη των νέων στο άνοιγμα, για κάθε εταιρεία που έχει κάνει αρχική λήψη: οι άλλες πρέπει πρώτα να διαλέξουν από πότε.
+fn startup(ui: &AppWindow, state: &State) -> Result<(), String> {
+    let mut ready = vec![];
+    for c in &state.companies {
+        if db::marks(&state.conn, c.id, Kind::Income)?.ready() && db::marks(&state.conn, c.id, Kind::Expense)?.ready() {
+            ready.push(c.clone());
+        }
+    }
+    if ready.is_empty() {
+        if !state.companies.is_empty() {
+            say(ui, "Η λήψη στο άνοιγμα χρειάζεται πρώτα μια αρχική λήψη από την «Ανάκτηση παραστατικών».", false);
+        }
+        return Ok(());
+    }
+    if !unlocked(ui, state, STARTUP) {
+        return Ok(());
+    }
+    fetch(ui, None, state, &ready, Job::New, Local::now().date_naive())
+}
+
+/// Ανάκτηση στο παρασκήνιο: παραστατικά → βάση → οθόνη, και μετά οι επωνυμίες που λείπουν. Οι εταιρείες με τη σειρά·
+/// αν μία αποτύχει, οι άλλες συνεχίζουν.
+fn fetch(ui: &AppWindow, form: Option<&FetchWindow>, state: &State, companies: &[Company], job: Job, today: NaiveDate) -> Result<(), String> {
+    if ui.get_busy() {
+        return Err("Περίμενε να τελειώσει η ανάκτηση και ξαναδοκίμασε.".into());
+    }
     let vault = state.vault.as_ref().ok_or("Η βάση είναι κλειδωμένη. Άνοιξε ξανά την ανάκτηση από το μενού.")?;
-    let (user_id, key) = (vault.dec(&company.user_id)?, vault.dec(&company.key)?);
-    if user_id.is_empty() || key.is_empty() || company.vat.is_empty() {
-        return Err("Η εταιρεία δεν έχει ΑΦΜ ή δικά της κλειδιά myDATA: συμπλήρωσέ τα στην «Επεξεργασία εταιρείας».".into());
+    let (mut jobs, mut failures) = (vec![], vec![]);
+    for company in companies {
+        match vault.dec(&company.user_id).and_then(|user| Ok((user, vault.dec(&company.key)?))) {
+            Ok((user, key)) if !user.is_empty() && !key.is_empty() && !company.vat.is_empty() => jobs.push((company.clone(), user, key)),
+            Ok(_) => failures.push(format!("{}: δεν έχει ΑΦΜ ή δικά της κλειδιά myDATA. Συμπλήρωσέ τα στην «Επεξεργασία εταιρείας».", company.name)),
+            Err(e) => failures.push(format!("{}: {e}", company.name)),
+        }
+    }
+    if jobs.is_empty() {
+        return Err(failures.join(" "));
     }
     state.windows.iter().for_each(|w| w.set_busy(true)); // μία ανάκτηση τη φορά
-    form.set_busy(true);
-    form.set_failed(false);
-    form.set_status("Σύνδεση με το myDATA…".into());
-    let (weak, form, path) = (ui.as_weak(), form.as_weak(), db::path(&state.conn));
+    say(ui, "Σύνδεση με το myDATA…", false);
+    if let Some(form) = form {
+        form.set_busy(true);
+        form.set_failed(false);
+        form.set_status("Σύνδεση με το myDATA…".into());
+    }
+    let (weak, form, path) = (ui.as_weak(), form.map(|f| f.as_weak()), db::path(&state.conn));
     std::thread::spawn(move || {
         let tell = |message: String, failed: bool, reload: bool, done: bool| {
             let form = form.clone();
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 say(&ui, &message, failed); // και εδώ: η φόρμα μπορεί να έκλεισε
-                if let Some(form) = form.upgrade() {
+                if let Some(form) = form.and_then(|f| f.upgrade()) {
                     form.set_failed(failed);
                     form.set_status(message.into());
                 }
@@ -1793,8 +1829,8 @@ fn fetch(ui: &AppWindow, form: &FetchWindow, state: &State, company: Company, jo
                 }
             });
         };
-        let run = || -> Result<String, String> {
-            let client = mydata::Client::new(&user_id, &key, company.prod);
+        let run = |company: &Company, user_id: &str, key: &str| -> Result<String, String> {
+            let client = mydata::Client::new(user_id, key, company.prod);
             let mut pages = 0;
             let get = |endpoint, params: &[(&str, String)]| {
                 pages += 1;
@@ -1802,19 +1838,27 @@ fn fetch(ui: &AppWindow, form: &FetchWindow, state: &State, company: Company, jo
                 client.get(endpoint, params)
             };
             let mut conn = db::open(&path)?;
-            let done = retrieve::run(&mut conn, &company, job, today, get)?;
+            let done = retrieve::run(&mut conn, company, job, today, get)?;
 
-            let missing = db::nameless(&conn, &company)?;
+            let missing = db::nameless(&conn, company)?;
             if !missing.is_empty() {
                 tell(format!("Αναζήτηση {} επωνυμιών στο VIES…", missing.len()), false, true, false);
                 db::save_names(&mut conn, &mydata::vies_names(&missing))?;
             }
             Ok(format!("{}: {}", company.name, summary(job, &done)))
         };
-        match run() {
-            Ok(message) => tell(message, false, true, true),
-            Err(e) => tell(e, true, false, true),
+        let mut messages = vec![];
+        for (company, user_id, key) in &jobs {
+            match run(company, user_id, key) {
+                Ok(message) => messages.push(message),
+                Err(e) if jobs.len() == 1 => failures.push(e),
+                Err(e) => failures.push(format!("{}: {e}", company.name)),
+            }
         }
+        // Πρώτα οι αποτυχίες: η γραμμή κατάστασης κόβει ό,τι δεν χωρά.
+        let failed = !failures.is_empty();
+        failures.append(&mut messages);
+        tell(failures.join(" "), failed, true, true);
     });
     Ok(())
 }
@@ -2272,6 +2316,7 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
                 match ui.get_after_login() {
                     FETCH => ui.invoke_fetch(),
                     LOOKUP => ui.invoke_lookup(),
+                    STARTUP => ui.invoke_startup(),
                     mode => ui.invoke_open_dialog(mode),
                 }
             }
@@ -2387,6 +2432,21 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
         st.fetching.iter().for_each(|(_, w)| fit(w, false));
     });
 
+    ui.set_fetch_on_open(layout()["fetch-on-open"].as_bool().unwrap_or(false));
+    let st = state.clone();
+    ui.on_fetch_on_open_set(move |on| {
+        write_layout("fetch-on-open", on.into());
+        st.borrow().windows.iter().for_each(|w| w.set_fetch_on_open(on));
+    });
+
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_startup(move || {
+        let ui = weak.unwrap();
+        if let Err(e) = startup(&ui, &st.borrow()) {
+            say(&ui, &e, true);
+        }
+    });
+
     let (weak, st) = (ui.as_weak(), state.clone());
     ui.on_vacuum(move || {
         let ui = weak.unwrap();
@@ -2466,7 +2526,12 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_page(4);
             say(&ui, &e, true);
         }
-        None => ui.invoke_reload(),
+        None => {
+            ui.invoke_reload();
+            if ui.get_fetch_on_open() {
+                ui.invoke_startup();
+            }
+        }
     }
     drop(ui);
     let done = slint::run_event_loop(); // έως ότου κλείσει το τελευταίο παράθυρο

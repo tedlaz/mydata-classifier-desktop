@@ -223,6 +223,10 @@ export component AppWindow inherits Window {
     callback open-default();
     callback vacuum();
     callback zoomed(int);
+    // Λήψη νέων παραστατικών στο άνοιγμα της εφαρμογής.
+    in-out property <bool> fetch-on-open;
+    callback fetch-on-open-set(bool);
+    callback startup();
     callback open-database(string, bool);
 
     function go(page: int) {
@@ -460,6 +464,8 @@ export component AppWindow inherits Window {
                 busy: root.busy;
                 zooms: root.zooms;
                 zoom <=> root.zoom;
+                fetch-on-open <=> root.fetch-on-open;
+                fetch-on-open-set(on) => { root.fetch-on-open-set(on); }
                 open-dialog(mode) => { root.open-dialog(mode); }
                 choose-database(new) => { root.choose-database(new); }
                 open-default => { root.open-default(); }

@@ -1,4 +1,4 @@
-import { Button, ComboBox, Palette, ScrollView } from "std-widgets.slint";
+import { Button, ComboBox, Palette, ScrollView, Switch } from "std-widgets.slint";
 import { Card, Chip, Tone, Value } from "common.slint";
 
 export struct Settings { company: string, vat: string, prod: bool, quarterly: bool, database: string }
@@ -56,6 +56,8 @@ export component SettingsPage inherits ScrollView {
     in property <bool> busy;
     in property <[string]> zooms;
     in-out property <int> zoom;
+    in-out property <bool> fetch-on-open;
+    callback fetch-on-open-set(bool);
     // 1 νέα εταιρεία, 2 επεξεργασία, 6 διαγραφή
     callback open-dialog(int);
     callback choose-database(bool);
@@ -128,6 +130,16 @@ export component SettingsPage inherits ScrollView {
                 title: "Αποθηκευμένος κωδικός";
                 note: "Σε αυτόν τον υπολογιστή η ανάκτηση γίνεται χωρίς κωδικό.";
                 Button { text: "Διαγραφή κωδικού"; enabled: !root.busy; clicked => { root.forget-password(); } }
+            }
+        }
+
+        Section {
+            title: "Ανάκτηση παραστατικών";
+            tone: 1;
+            Setting {
+                title: "Λήψη στο άνοιγμα της εφαρμογής";
+                note: root.remembered ? "Φέρνει τα νέα παραστατικά όλων των εταιρειών που έχουν κάνει αρχική λήψη." : "Φέρνει τα νέα παραστατικά όλων των εταιρειών που έχουν κάνει αρχική λήψη. Ζητά τον κωδικό της βάσης, εκτός αν επιλέξεις «Να μη ζητείται ξανά».";
+                Switch { accessible-label: "Λήψη στο άνοιγμα της εφαρμογής"; checked <=> root.fetch-on-open; toggled => { root.fetch-on-open-set(self.checked); } }
             }
         }
 
