@@ -1,0 +1,435 @@
+import { Button, ComboBox, LineEdit, ListView, Palette, Switch } from "std-widgets.slint";
+import { Card, Cell, Chip, Col, FormRow, PdfButton, Tone, Totals, Value } from "common.slint";
+import { DateField } from "date.slint";
+
+// tone: 1 έσοδο, 2 έξοδο, 9 είσπραξη ή πληρωμή, 0 μεταφορά. side: 1 μας οφείλει, 2 οφείλουμε, 0 μηδέν.
+export struct LedgerRow {
+    date: string, what: string, number: string, method: string, debit: string, credit: string, balance: string,
+    tone: int, side: int,
+}
+export struct PaymentForm {
+    id: int, incoming: bool, date: string, amount: string, method: int, document: string, linked: bool, reference: string, notes: string,
+}
+
+component Tile inherits Rectangle {
+    in property <string> title;
+    in property <string> label;
+    in property <int> tone;
+    in property <[{ label: string, value: string }]> figures;
+    horizontal-stretch: 1;
+    border-radius: 4px;
+    background: Tone.soft(root.tone);
+    Rectangle { x: 0px; width: 5px; background: Tone.ink(root.tone); }
+    VerticalLayout {
+        padding: 10px; padding-left: 16px;
+        spacing: 6px;
+        HorizontalLayout {
+            Text { horizontal-stretch: 1; text: root.title; color: Tone.ink(root.tone); font-size: 15px; font-weight: 700; }
+            Text { text: root.label; color: Tone.ink(root.tone); font-weight: 600; }
+        }
+        HorizontalLayout {
+            for f in root.figures: VerticalLayout {
+                horizontal-stretch: 1;
+                Text { text: f.label; font-size: 12px; opacity: 0.7; }
+                Value { text: f.value; font-size: 18px; font-weight: 700; color: f.label == "ΦΠΑ" ? Tone.ink(3) : Palette.foreground; accessible-label: root.title + ", " + f.label; }
+            }
+        }
+    }
+}
+
+component LedgerTable inherits Card {
+    in property <[LedgerRow]> rows;
+    in property <string> debit;
+    in property <string> credit;
+    in property <string> balance;
+    in property <int> side;
+    in property <bool> narrow;
+    in-out property <int> selected: -1;
+    callback picked();
+    callback opened();
+    property <length> money: root.narrow ? 84px : 105px;
+    property <length> number: root.narrow ? 90px : 130px;
+    property <length> method: root.narrow ? 130px : 210px;
+
+    function pick(i: int) {
+        if (i >= 0 && i < root.rows.length) {
+            root.selected = i;
+            root.picked();
+            if (-view.content-y > i * 28px) {
+                view.content-y = -i * 28px;
+            } else if (-view.content-y + view.visible-height < (i + 1) * 28px) {
+                view.content-y = view.visible-height - (i + 1) * 28px;
+            }
+        }
+    }
+
+    min-height: 160px;
+    clip: true;
+    VerticalLayout {
+        padding: 1px;
+        HorizontalLayout {
+            height: 32px;
+            padding-left: 10px;
+            padding-right: 10px + Col.scrollbar;
+            spacing: 10px;
+            Cell { width: 78px; text: "Ημ/νία"; font-weight: 600; }
+            Cell { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; text: "Παραστατικό / κίνηση"; font-weight: 600; }
+            Cell { width: root.number; text: "Σειρά / Α/Α"; font-weight: 600; }
+            Cell { width: root.method; text: "Τρόπος πληρωμής"; font-weight: 600; }
+            Cell { width: root.money; right: true; text: "Χρέωση"; font-weight: 600; }
+            Cell { width: root.money; right: true; text: "Πίστωση"; font-weight: 600; }
+            Cell { width: root.money; right: true; text: "Υπόλοιπο"; font-weight: 600; }
+        }
+        Rectangle { height: 2px; background: Tone.ink(6); }
+        keys := FocusScope {
+            vertical-stretch: 1;
+            accessible-role: AccessibleRole.list;
+            accessible-label: "Κινήσεις συναλλασσομένου";
+            key-pressed(event) => {
+                if (event.text == Key.DownArrow) { root.pick(root.selected + 1); return accept; }
+                if (event.text == Key.UpArrow) { root.pick(root.selected - 1); return accept; }
+                if (event.text == Key.Home) { root.pick(0); return accept; }
+                if (event.text == Key.End) { root.pick(root.rows.length - 1); return accept; }
+                if (event.text == Key.Return && root.selected >= 0) { root.opened(); return accept; }
+                reject
+            }
+            view := ListView {
+                for row[i] in root.rows: Rectangle {
+                    height: 28px;
+                    property <bool> chosen: root.selected == i;
+                    property <color> ink: chosen ? Palette.accent-foreground : Palette.foreground;
+                    background: chosen ? Palette.accent-background : touch.has-hover ? Palette.control-background : mod(i, 2) == 1 ? Palette.alternate-background : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.date + " " + row.what + " " + row.number + " " + row.method + " χρέωση " + row.debit + " πίστωση " + row.credit + " υπόλοιπο " + row.balance;
+                    accessible-item-selected: chosen;
+                    accessible-action-default => { root.pick(i); }
+                    Rectangle { x: 0px; width: 4px; background: Tone.ink(row.tone); }
+                    touch := TouchArea {
+                        clicked => { keys.focus(); root.pick(i); }
+                        double-clicked => { root.opened(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px + Col.scrollbar;
+                        spacing: 10px;
+                        Cell { width: 78px; text: row.date; color: ink; }
+                        Cell { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; text: row.what; font-weight: 600; color: chosen ? ink : Tone.ink(row.tone); }
+                        Cell { width: root.number; text: row.number; color: ink; }
+                        Cell { width: root.method; text: row.method; color: ink; }
+                        Cell { width: root.money; right: true; text: row.debit; color: ink; }
+                        Cell { width: root.money; right: true; text: row.credit; color: ink; }
+                        Cell { width: root.money; right: true; text: row.balance; font-weight: 600; color: chosen || row.side == 0 ? ink : Tone.ink(row.side); }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Palette.border; }
+        HorizontalLayout {
+            height: 32px;
+            padding-left: 10px;
+            padding-right: 10px + Col.scrollbar;
+            spacing: 10px;
+            Cell { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; text: "Σύνολα"; font-weight: 600; }
+            Cell { width: root.money; right: true; text: root.debit; font-weight: 600; }
+            Cell { width: root.money; right: true; text: root.credit; font-weight: 600; }
+            Cell { width: root.money; right: true; text: root.balance; font-weight: 700; color: root.side == 0 ? Palette.foreground : Tone.ink(root.side); }
+        }
+    }
+    if root.rows.length == 0: Text { text: "Δεν υπάρχουν κινήσεις."; opacity: 0.7; }
+}
+
+// Καρτέλα συναλλασσομένου: παραστατικά, εισπράξεις και πληρωμές, από την παλαιότερη, με προοδευτικό υπόλοιπο.
+export component PartyWindow inherits Window {
+    in property <string> name;
+    in property <string> vat;
+    in property <string> address;
+    in property <string> company;
+    in property <bool> customer;
+    in property <bool> supplier;
+    in property <[string]> years;
+    in-out property <int> year;
+    in property <Totals> income;
+    in property <Totals> expense;
+    in property <[LedgerRow]> rows;
+    in property <string> debit;
+    in property <string> credit;
+    in property <string> balance;
+    in property <int> side;
+    in-out property <string> status;
+    in-out property <bool> failed;
+    in-out property <int> selected <=> table.selected;
+    // Η επιλεγμένη γραμμή: 1 παραστατικό, 2 είσπραξη ή πληρωμή, 0 τίποτα.
+    in property <int> selected-kind;
+    in property <[string]> methods;
+    in-out property <int> method;
+
+    in property <[string]> payment-methods;
+    in-out property <PaymentForm> form;
+    in-out property <bool> form-open;
+    in-out property <string> form-error;
+    property <bool> sure;
+
+    callback changed();
+    callback picked <=> table.picked;
+    callback open-document();
+    callback set-method(int);
+    callback edit-payment(int); // 0 επιλεγμένη, 1 νέα είσπραξη, 2 νέα πληρωμή
+    callback save-payment();
+    callback delete-payment();
+    callback save();
+
+    function edit(what: int) { root.sure = false; root.edit-payment(what); }
+
+    title: "Καρτέλα: " + (root.name != "" ? root.name : root.vat) + " — " + root.company;
+    icon: @image-url("icon.png");
+    preferred-width: 1160px;
+    preferred-height: 720px;
+    min-width: 760px;
+    min-height: 460px;
+    background: Palette.background;
+    VerticalLayout {
+        // Με x, ώστε το πλάτος του παραθύρου (narrow) να μην εξαρτάται από τη διάταξη.
+        x: 0px;
+        padding: 12px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle { width: 5px; border-radius: 2px; background: Tone.ink(6); }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text { min-width: 0px; preferred-width: 0px; text: root.name != "" ? root.name : "(χωρίς επωνυμία)"; font-size: 20px; font-weight: 700; overflow: elide; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "ΑΦΜ"; opacity: 0.7; vertical-alignment: center; }
+                    Value { width: 100px; text: root.vat; font-weight: 700; vertical-alignment: center; accessible-label: "ΑΦΜ"; }
+                    if root.customer: Chip { text: "Πελάτης"; tone: 1; }
+                    if root.supplier: Chip { text: "Προμηθευτής"; tone: 2; }
+                    Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: root.address; opacity: 0.8; vertical-alignment: center; overflow: elide; }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ComboBox { width: 150px; accessible-label: "Έτος"; model: root.years; current-index <=> root.year; selected => { root.changed(); } }
+            }
+            VerticalLayout {
+                alignment: center;
+                PdfButton { enabled: root.rows.length > 0; clicked => { root.save(); } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            if root.customer: Tile { title: "Έσοδα"; tone: 1; label: root.income.label; figures: [{ label: "Καθαρή αξία", value: root.income.net }, { label: "ΦΠΑ", value: root.income.vat }, { label: "Σύνολο", value: root.income.gross }]; }
+            if root.supplier: Tile { title: "Έξοδα"; tone: 2; label: root.expense.label; figures: [{ label: "Καθαρή αξία", value: root.expense.net }, { label: "ΦΠΑ", value: root.expense.vat }, { label: "Σύνολο", value: root.expense.gross }]; }
+            Tile { horizontal-stretch: 0; min-width: 210px; title: "Υπόλοιπο"; tone: root.side; label: root.side == 1 ? "μας οφείλει" : root.side == 2 ? "οφείλουμε" : "εξοφλημένο"; figures: [{ label: "Χρέωση − Πίστωση", value: root.balance }]; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: "Νέα είσπραξη…"; clicked => { root.edit(1); } }
+            Button { text: "Νέα πληρωμή…"; clicked => { root.edit(2); } }
+            Rectangle { horizontal-stretch: 1; }
+            if root.selected-kind == 1: Text { text: "Τρόπος πληρωμής:"; vertical-alignment: center; }
+            if root.selected-kind == 1: ComboBox { width: 250px; accessible-label: "Τρόπος πληρωμής παραστατικού"; model: root.methods; current-index <=> root.method; selected => { root.set-method(self.current-index); } }
+            if root.selected-kind == 1: Button { text: "Άνοιγμα παραστατικού"; clicked => { root.open-document(); } }
+            if root.selected-kind == 2: Button { text: "Επεξεργασία κίνησης…"; clicked => { root.edit(0); } }
+        }
+        table := LedgerTable {
+            vertical-stretch: 1;
+            narrow: root.width < 1000px;
+            rows: root.rows;
+            debit: root.debit;
+            credit: root.credit;
+            balance: root.balance;
+            side: root.side;
+            opened => { if (root.selected-kind == 1) { root.open-document(); } else if (root.selected-kind == 2) { root.edit(0); } }
+        }
+        if root.status != "": Text { text: root.status; color: root.failed ? Tone.ink(8) : Palette.foreground; wrap: word-wrap; }
+    }
+
+    if root.form-open: Rectangle {
+        background: #00000080;
+        TouchArea { }
+        FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.form-open = false; return accept; }
+                reject
+            }
+            Rectangle {
+                width: 560px;
+                height: min(box.preferred-height, root.height);
+                background: Palette.background;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Palette.border;
+                box := VerticalLayout {
+                    padding: 20px;
+                    spacing: 10px;
+                    Text { font-size: 18px; font-weight: 600; text: (root.form.id == 0 ? "Νέα " : "") + (root.form.incoming ? (root.form.id == 0 ? "είσπραξη από " : "Είσπραξη από ") : (root.form.id == 0 ? "πληρωμή προς " : "Πληρωμή προς ")) + (root.name != "" ? root.name : root.vat); overflow: elide; min-width: 0px; preferred-width: 0px; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        FormRow { label: "Τύπος"; ComboBox { accessible-label: "Τύπος κίνησης"; model: ["Είσπραξη", "Πληρωμή"]; current-index: root.form.incoming ? 0 : 1; selected => { root.form.incoming = self.current-index == 0; } } }
+                        FormRow { label: "Ημερομηνία"; DateField { label: "Ημερομηνία"; text <=> root.form.date; } }
+                        FormRow { label: "Ποσό (€)"; LineEdit { text <=> root.form.amount; accessible-label: "Ποσό"; horizontal-alignment: right; init => { self.focus(); } accepted => { root.save-payment(); } } }
+                    }
+                    FormRow { label: "Μέσο"; ComboBox { accessible-label: "Μέσο"; model: root.payment-methods; current-index <=> root.form.method; } }
+                    if root.form.document != "": Switch { text: "Αφορά το " + root.form.document; checked <=> root.form.linked; }
+                    FormRow { label: "Αρ. συναλλαγής, επιταγής ή απόδειξης"; LineEdit { text <=> root.form.reference; accessible-label: "Αρ. συναλλαγής"; } }
+                    FormRow { label: "Σημειώσεις"; LineEdit { text <=> root.form.notes; accessible-label: "Σημειώσεις"; } }
+                    if root.form-error != "": Text { wrap: word-wrap; text: root.form-error; color: Tone.ink(8); }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.form.id != 0: Button { text: root.sure ? "Σίγουρα; Διαγραφή" : "Διαγραφή"; clicked => { if (root.sure) { root.delete-payment(); } else { root.sure = true; } } }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { text: "Άκυρο"; clicked => { root.form-open = false; } }
+                        Button { text: "Αποθήκευση"; primary: true; clicked => { root.save-payment(); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Συγκεντρωτικά: μία γραμμή ανά πελάτη ή προμηθευτή.
+export struct PartyRow {
+    name: string, vat: string, documents: string, before: string, debit: string, credit: string, balance: string, side: int, both: bool,
+}
+
+component SortHead inherits Rectangle {
+    in property <string> title;
+    in property <bool> active;
+    in property <bool> descending;
+    in property <bool> right;
+    callback clicked();
+    background: touch.has-hover ? Palette.control-background : transparent;
+    accessible-role: button;
+    accessible-label: "Ταξινόμηση κατά " + root.title;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Cell { width: 100%; height: 100%; right: root.right; font-weight: 600; text: root.title + (root.active ? (root.descending ? " ↓" : " ↑") : ""); }
+}
+
+export component PartiesPage inherits VerticalLayout {
+    in property <bool> customers;
+    in property <bool> narrow;
+    in property <[string]> years;
+    in-out property <int> year;
+    in-out property <string> search;
+    in property <[PartyRow]> rows;
+    in property <PartyRow> total;
+    in-out property <int> selected: -1;
+    in-out property <int> sort-column;
+    in-out property <bool> descending;
+    callback changed();
+    callback opened(string);
+
+    property <length> money: root.narrow ? 90px : 115px;
+    property <length> gap: root.narrow ? 8px : 12px;
+    property <length> vat: 90px;
+    property <length> count: root.narrow ? 60px : 100px;
+
+    function sort(column: int) {
+        root.descending = root.sort-column == column ? !root.descending : column >= 2;
+        root.sort-column = column;
+        root.changed();
+    }
+    function pick(i: int) {
+        if (i >= 0 && i < root.rows.length) {
+            root.selected = i;
+            if (-view.content-y > i * 28px) {
+                view.content-y = -i * 28px;
+            } else if (-view.content-y + view.visible-height < (i + 1) * 28px) {
+                view.content-y = view.visible-height - (i + 1) * 28px;
+            }
+        }
+    }
+
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 8px;
+        LineEdit { horizontal-stretch: 1; accessible-label: "Αναζήτηση"; placeholder-text: "Αναζήτηση: επωνυμία, ΑΦΜ"; text <=> root.search; edited => { root.changed(); } }
+        ComboBox { width: 150px; accessible-label: "Έτος"; model: root.years; current-index <=> root.year; selected => { root.changed(); } }
+        Button { text: "Άνοιγμα καρτέλας"; enabled: root.selected >= 0; clicked => { root.opened(root.rows[root.selected].vat); } }
+    }
+    Card {
+        vertical-stretch: 1;
+        min-height: 160px;
+        clip: true;
+        VerticalLayout {
+            padding: 1px;
+            HorizontalLayout {
+                height: 32px;
+                padding-left: 10px;
+                padding-right: 10px + Col.scrollbar;
+                spacing: root.gap;
+                SortHead { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; title: root.customers ? "Πελάτης" : "Προμηθευτής"; active: root.sort-column == 0; descending: root.descending; clicked => { root.sort(0); } }
+                SortHead { width: root.vat; title: "ΑΦΜ"; active: root.sort-column == 1; descending: root.descending; clicked => { root.sort(1); } }
+                SortHead { width: root.count; right: true; title: root.narrow ? "Παρ/κά" : "Παραστατικά"; active: root.sort-column == 2; descending: root.descending; clicked => { root.sort(2); } }
+                if root.year > 0: SortHead { width: root.money; right: true; title: root.narrow ? "Μεταφορά" : "Από μεταφορά"; active: root.sort-column == 3; descending: root.descending; clicked => { root.sort(3); } }
+                SortHead { width: root.money; right: true; title: "Χρέωση"; active: root.sort-column == 4; descending: root.descending; clicked => { root.sort(4); } }
+                SortHead { width: root.money; right: true; title: "Πίστωση"; active: root.sort-column == 5; descending: root.descending; clicked => { root.sort(5); } }
+                SortHead { width: root.money; right: true; title: "Υπόλοιπο"; active: root.sort-column == 6; descending: root.descending; clicked => { root.sort(6); } }
+            }
+            Rectangle { height: 2px; background: Tone.ink(root.customers ? 1 : 2); }
+            keys := FocusScope {
+                vertical-stretch: 1;
+                accessible-role: AccessibleRole.list;
+                accessible-label: root.customers ? "Πελάτες" : "Προμηθευτές";
+                key-pressed(event) => {
+                    if (event.text == Key.DownArrow) { root.pick(root.selected + 1); return accept; }
+                    if (event.text == Key.UpArrow) { root.pick(root.selected - 1); return accept; }
+                    if (event.text == Key.Home) { root.pick(0); return accept; }
+                    if (event.text == Key.End) { root.pick(root.rows.length - 1); return accept; }
+                    if (event.text == Key.Return && root.selected >= 0) { root.opened(root.rows[root.selected].vat); return accept; }
+                    reject
+                }
+                view := ListView {
+                    for row[i] in root.rows: Rectangle {
+                        height: 28px;
+                        property <bool> chosen: root.selected == i;
+                        property <color> ink: chosen ? Palette.accent-foreground : Palette.foreground;
+                        background: chosen ? Palette.accent-background : touch.has-hover ? Palette.control-background : mod(i, 2) == 1 ? Palette.alternate-background : transparent;
+                        accessible-role: list-item;
+                        accessible-label: row.name + " " + row.vat + " χρέωση " + row.debit + " πίστωση " + row.credit + " υπόλοιπο " + row.balance;
+                        accessible-item-selected: chosen;
+                        accessible-action-default => { root.pick(i); }
+                        touch := TouchArea {
+                            clicked => { keys.focus(); root.pick(i); }
+                            double-clicked => { root.opened(row.vat); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px + Col.scrollbar;
+                            spacing: root.gap;
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 8px;
+                                Cell { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; text: row.name != "" ? row.name : "(χωρίς επωνυμία)"; color: ink; }
+                                if row.both && !root.narrow && !chosen: VerticalLayout { alignment: center; Chip { text: root.customers ? "και προμηθευτής" : "και πελάτης"; tone: root.customers ? 2 : 1; } }
+                            }
+                            Cell { width: root.vat; text: row.vat; color: ink; }
+                            Cell { width: root.count; right: true; text: row.documents; color: ink; }
+                            if root.year > 0: Cell { width: root.money; right: true; text: row.before; color: ink; }
+                            Cell { width: root.money; right: true; text: row.debit; color: ink; }
+                            Cell { width: root.money; right: true; text: row.credit; color: ink; }
+                            Cell { width: root.money; right: true; text: row.balance; font-weight: 600; color: chosen || row.side == 0 ? ink : Tone.ink(row.side); }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Palette.border; }
+            HorizontalLayout {
+                height: 32px;
+                padding-left: 10px;
+                padding-right: 10px + Col.scrollbar;
+                spacing: root.gap;
+                Cell { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; text: root.total.name; font-weight: 600; }
+                Cell { width: root.count; right: true; text: root.total.documents; font-weight: 600; }
+                if root.year > 0: Cell { width: root.money; right: true; text: root.total.before; font-weight: 600; }
+                Cell { width: root.money; right: true; text: root.total.debit; font-weight: 600; }
+                Cell { width: root.money; right: true; text: root.total.credit; font-weight: 600; }
+                Cell { width: root.money; right: true; text: root.total.balance; font-weight: 700; color: root.total.side == 0 ? Palette.foreground : Tone.ink(root.total.side); }
+            }
+        }
+        if root.rows.length == 0: Text { text: root.search != "" ? "Κανένας δεν ταιριάζει στην αναζήτηση." : root.customers ? "Δεν υπάρχουν πελάτες." : "Δεν υπάρχουν προμηθευτές."; opacity: 0.7; }
+    }
+}

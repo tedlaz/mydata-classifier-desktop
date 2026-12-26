@@ -2,6 +2,7 @@
 
 use roxmltree::{Document, Node as Xml};
 use serde_json::Value;
+use slint::Model;
 
 use crate::mydata::text;
 use crate::names::{self, Names, find};
@@ -39,6 +40,19 @@ fn nonempty(s: String) -> Option<String> {
 
 fn number_of(n: Xml, tag: &str) -> f64 {
     text(n, &[tag]).parse().unwrap_or(0.0)
+}
+
+/// Τρόποι πληρωμής (κωδικός, ποσό) που γράφει το XML.
+pub fn payments(xml: &str) -> Vec<(String, f64)> {
+    let Ok(doc) = Document::parse(xml) else { return vec![] };
+    doc.descendants().filter(|n| n.tag_name().name() == "paymentMethodDetails").map(|n| (text(n, &["type"]), number_of(n, "amount"))).collect()
+}
+
+/// Διόρθωση του χρήστη στον τρόπο πληρωμής, πάνω από όσους γράφει το XML.
+pub fn choose_method(p: &mut Paper, code: &str) {
+    let mut all = vec![tag(find(names::PAYMENT_METHODS, code).unwrap_or(code), "ορίστηκε στην εφαρμογή", None, 9)];
+    all.extend(p.payments.iter());
+    p.payments = model(all);
 }
 
 fn tag(head: impl Into<String>, body: impl Into<String>, amount: Option<f64>, tone: i32) -> Tag {
@@ -403,7 +417,6 @@ mod tests {
 
     #[test]
     fn prints_document() {
-        use slint::Model;
         let cls = r#"[{"type": "E3_561_001", "category": "category1_1", "amount": 6.0, "line": 1}, {"type": "E3_561_001", "category": "category1_1", "amount": 4.0, "line": 1},
             {"type": "VAT_361", "amount": 10.0, "line": null}]"#;
         let p = paper(XML, cls, "800000000", |vat| format!("Όνομα {vat}")).unwrap();
@@ -423,7 +436,6 @@ mod tests {
     #[test]
     #[ignore]
     fn compat_paper() {
-        use slint::Model;
         let value = |s: &str| s.replace('.', "").replace(',', ".").parse::<f64>().unwrap();
         let conn = crate::db::open(&crate::db::default_path()).unwrap();
         let mut q = conn.prepare("SELECT unz(raw_xml), COALESCE(cls_json, ''), mark FROM documents WHERE raw_xml IS NOT NULL").unwrap();

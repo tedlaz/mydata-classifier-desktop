@@ -429,18 +429,22 @@ pub fn party(w: &PartyWindow, year: &str, now: &str) -> Doc {
     d.block(&[r * 0.13, r * 0.27, r * 0.2, r * 0.2, r * 0.2], &totals);
     d.gap(11.0);
     let rows: Vec<Row> = w.get_rows().iter().map(|r| {
-        let book = tone(if r.party == "Έσοδα" { 1 } else { 2 });
-        let amount = if r.credit { tone(8) } else { INK };
-        let mut cells = vec![cell(vec![span(r.date, SANS, 8.5, INK)]), cell(vec![span(r.party, BOLD, 8.5, book)])];
-        cells.extend([r.r#type, r.number, r.status].map(|t| cell(vec![span(t, SANS, 8.5, INK)])));
-        cells.extend([r.net, r.vat, r.gross].map(|v| number(v, SANS, 8.5, amount)));
+        let mut cells = vec![cell(vec![span(r.date, SANS, 8.5, INK)]), cell(vec![span(r.what, BOLD, 8.5, tone(r.tone))])];
+        cells.extend([r.number, r.method].map(|t| cell(vec![span(t, SANS, 8.5, INK)])));
+        cells.extend([r.debit, r.credit].map(|v| number(v, SANS, 8.5, INK)));
+        cells.push(number(r.balance, BOLD, 8.5, if r.side == 0 { INK } else { tone(r.side) }));
         Row { cells, rule: Some((0.5, RULE)), pad: 3.0, ..Default::default() }
-    }).collect();
-    let fixed = [58.0, 42.0, 0.0, 88.0, 76.0, 64.0, 54.0, 64.0];
+    }).chain([{
+        let mut cells = vec![cell(vec![]), cell(vec![span("Σύνολα", BOLD, 9.0, INK)]), cell(vec![]), cell(vec![])];
+        cells.extend([w.get_debit(), w.get_credit(), w.get_balance()].map(|v| number(v, BOLD, 9.0, INK)));
+        Row { cells, fill: Some(HEAD), pad: 3.5, ..Default::default() }
+    }]).collect();
+    let fixed = [54.0, 0.0, 76.0, 96.0, 62.0, 62.0, 66.0];
     let widths = fixed.map(|w| if w == 0.0 { r - fixed.iter().sum::<f32>() } else { w });
-    let names = [("Ημ/νία", false), ("Βιβλίο", false), ("Τύπος", false), ("Σειρά / Α/Α", false), ("Κατάσταση", false), ("Καθαρή αξία", true), ("ΦΠΑ", true), ("Σύνολο", true)];
+    let names = [("Ημ/νία", false), ("Παραστατικό / κίνηση", false), ("Σειρά / Α/Α", false), ("Τρόπος πληρωμής", false), ("Χρέωση", true), ("Πίστωση", true), ("Υπόλοιπο", true)];
     d.table(&widths, &[head(&names)], &rows);
-    d.foot = format!("Εκτυπώθηκε {now} · Ποσά σε €. Τα πιστωτικά έχουν αρνητικό πρόσημο και αφαιρούνται από τα σύνολα.");
+    let changed = if w.get_rows().iter().any(|r| r.method.ends_with('*')) { " * Ορίστηκε στην εφαρμογή." } else { "" };
+    d.foot = format!("Εκτυπώθηκε {now} · Ποσά σε €. Υπόλοιπο: θετικό μας οφείλει, αρνητικό οφείλουμε.{changed}");
     d
 }
 

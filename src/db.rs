@@ -12,13 +12,14 @@ use serde_json::Value;
 
 use crate::auth::{Record as AuthRecord, Vault};
 use crate::codec::{self, Codec};
+use crate::ledger;
 use crate::mydata::{self, Doc, Fetched, Kind, Record, Span};
 use crate::reports::{self, ReportDoc};
 use crate::retrieve::Job;
 
 pub type Result<T> = std::result::Result<T, String>;
 
-fn sql(e: rusqlite::Error) -> String {
+pub fn sql(e: rusqlite::Error) -> String {
     format!("Βάση δεδομένων: {e}")
 }
 
@@ -403,6 +404,7 @@ fn upsert(tx: &Transaction, company: i64, kind: Kind, d: &Doc, now: &str) -> Res
             cls = old_cls.unwrap_or_else(|| "[]".into());
         }
         retire(tx, company, id, now)?;
+        ledger::remark(tx, company, &mark, &d.mark)?;
     }
     let existing = find("SELECT id, mark, status, cls_json FROM documents WHERE company_id = ?1 AND mark = ?2 AND ?3 = mark", &d.mark)?;
     let lines = json_list(&d.lines);
@@ -519,10 +521,12 @@ pub fn delete_company(conn: &Connection, id: i64) -> Result<()> {
     }
     let tx = conn.unchecked_transaction().map_err(sql)?;
     let run = |q: &str| tx.execute(q, [id]).map_err(sql);
+    let paid = ledger::exists(&tx)?;
     let vats = |op: &str| {
+        let paid = if paid { format!(" UNION SELECT vat FROM payments WHERE company_id {op} ?1") } else { String::new() };
         format!(
             "SELECT counterparty_vat AS vat FROM documents WHERE company_id {op} ?1 UNION SELECT vat FROM supplier_rules WHERE company_id {op} ?1 \
-             UNION SELECT vat FROM company_suppliers WHERE company_id {op} ?1 UNION SELECT aade_vat_number FROM companies WHERE id {op} ?1"
+             UNION SELECT vat FROM company_suppliers WHERE company_id {op} ?1 UNION SELECT aade_vat_number FROM companies WHERE id {op} ?1{paid}"
         )
     };
     run(&format!("DELETE FROM suppliers WHERE vat IN ({}) AND NOT EXISTS (SELECT 1 FROM ({}) o WHERE o.vat = suppliers.vat)", vats("="), vats("<>")))?;

@@ -1,5 +1,5 @@
 import { Button, ComboBox, ListView, Palette, ScrollView } from "std-widgets.slint";
-import { Card, Chip, Col, Tone, DocTable, Row, Totals, Value, PdfButton } from "common.slint";
+import { Card, Chip, Col, Tone, DocTable, Row, Totals, Value } from "common.slint";
 import { Paper, PaperView } from "paper.slint";
 
 export struct Node { depth: int, label: string, value: string }
@@ -41,6 +41,9 @@ export component DocWindow inherits Window {
     in property <int> state-tone;
     in property <bool> income;
     in-out property <int> tab;
+    in property <[string]> methods;
+    in-out property <int> method;
+    callback set-method(int);
     callback save(bool);
     callback open-party(string);
 
@@ -62,11 +65,13 @@ export component DocWindow inherits Window {
         }
         HorizontalLayout {
             spacing: 8px;
-            alignment: start;
             Button { text: "Παραστατικό"; primary: root.tab == 0; clicked => { root.tab = 0; } }
             Button { text: "Όλα τα στοιχεία"; primary: root.tab == 1; enabled: root.xml != ""; clicked => { root.tab = 1; } }
             Button { text: "XML"; primary: root.tab == 2; enabled: root.xml != ""; clicked => { root.tab = 2; } }
             if root.cls-xml != "": Button { text: "XML χαρακτηρισμού"; primary: root.tab == 3; clicked => { root.tab = 3; } }
+            Rectangle { horizontal-stretch: 1; }
+            Text { text: "Τρόπος πληρωμής:"; vertical-alignment: center; }
+            ComboBox { width: 250px; accessible-label: "Τρόπος πληρωμής"; model: root.methods; current-index <=> root.method; selected => { root.set-method(self.current-index); } }
         }
         if root.tab == 0 && root.problem != "": Card { vertical-stretch: 1; Text { text: root.problem; } }
         if root.tab == 0 && root.problem == "": PaperView { vertical-stretch: 1; paper: root.paper; income: root.income; state: root.state; state-tone: root.state-tone; open-party(vat) => { root.open-party(vat); } }
@@ -145,111 +150,5 @@ export component ListWindow inherits Window {
             empty-text: "Δεν υπάρχουν παραστατικά.";
             opened(i) => { root.open-document(i); }
         }
-    }
-}
-
-// Σύνολα ενός βιβλίου με τον συναλλασσόμενο.
-component Tile inherits Rectangle {
-    in property <string> title;
-    in property <Totals> totals;
-    in property <int> tone;
-    horizontal-stretch: 1;
-    border-radius: 4px;
-    background: Tone.soft(root.tone);
-    Rectangle { x: 0px; width: 5px; background: Tone.ink(root.tone); }
-    VerticalLayout {
-        padding: 10px; padding-left: 16px;
-        spacing: 6px;
-        HorizontalLayout {
-            Text { horizontal-stretch: 1; text: root.title; color: Tone.ink(root.tone); font-size: 15px; font-weight: 700; }
-            Text { text: root.totals.label; color: Tone.ink(root.tone); font-weight: 600; }
-        }
-        HorizontalLayout {
-            for f in [{ label: "Καθαρή αξία", value: root.totals.net }, { label: "ΦΠΑ", value: root.totals.vat }, { label: "Σύνολο", value: root.totals.gross }]: VerticalLayout {
-                horizontal-stretch: 1;
-                Text { text: f.label; font-size: 12px; opacity: 0.7; }
-                Value { text: f.value; font-size: 18px; font-weight: 700; color: f.label == "ΦΠΑ" ? Tone.ink(3) : Palette.foreground; accessible-label: root.title + ", " + f.label; }
-            }
-        }
-    }
-}
-
-// Καρτέλα συναλλασσομένου: όλα τα παραστατικά του με την εταιρεία, έσοδα και έξοδα.
-export component PartyWindow inherits Window {
-    in property <string> name;
-    in property <string> vat;
-    in property <string> address;
-    in property <string> company;
-    in property <bool> customer;
-    in property <bool> supplier;
-    in property <[string]> years;
-    in-out property <int> year;
-    in property <Totals> income;
-    in property <Totals> expense;
-    in property <[Row]> rows;
-    in property <string> status;
-    in property <bool> failed;
-    in-out property <int> selected <=> table.selected;
-    in-out property <int> sort-column <=> table.sort-column;
-    in-out property <bool> sort-descending <=> table.sort-descending;
-    callback changed <=> table.sorted;
-    callback open-document(int);
-    callback save();
-
-    title: "Καρτέλα: " + (root.name != "" ? root.name : root.vat) + " — " + root.company;
-    icon: @image-url("icon.png");
-    preferred-width: 1060px;
-    preferred-height: 680px;
-    min-width: 720px;
-    min-height: 420px;
-    background: Palette.background;
-    VerticalLayout {
-        // Με x, ώστε το πλάτος του παραθύρου (narrow, short) να μην εξαρτάται από τη διάταξη.
-        x: 0px;
-        padding: 12px;
-        spacing: 10px;
-        HorizontalLayout {
-            spacing: 10px;
-            Rectangle { width: 5px; border-radius: 2px; background: Tone.ink(6); }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 3px;
-                Text { min-width: 0px; preferred-width: 0px; text: root.name != "" ? root.name : "(χωρίς επωνυμία)"; font-size: 20px; font-weight: 700; overflow: elide; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text { text: "ΑΦΜ"; opacity: 0.7; vertical-alignment: center; }
-                    Value { width: 100px; text: root.vat; font-weight: 700; vertical-alignment: center; accessible-label: "ΑΦΜ"; }
-                    if root.customer: Chip { text: "Πελάτης"; tone: 1; }
-                    if root.supplier: Chip { text: "Προμηθευτής"; tone: 2; }
-                    Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: root.address; opacity: 0.8; vertical-alignment: center; overflow: elide; }
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                ComboBox { width: 150px; accessible-label: "Έτος"; model: root.years; current-index <=> root.year; selected => { root.changed(); } }
-            }
-            VerticalLayout {
-                alignment: center;
-                Button { text: "Άνοιγμα παραστατικού"; enabled: root.selected >= 0; clicked => { root.open-document(root.selected); } }
-            }
-            VerticalLayout {
-                alignment: center;
-                PdfButton { enabled: root.rows.length > 0; clicked => { root.save(); } }
-            }
-        }
-        HorizontalLayout {
-            spacing: 10px;
-            if root.customer: Tile { title: "Έσοδα"; tone: 1; totals: root.income; }
-            if root.supplier: Tile { title: "Έξοδα"; tone: 2; totals: root.expense; }
-        }
-        table := DocTable {
-            vertical-stretch: 1;
-            ledger: true;
-            narrow: root.width < 980px;
-            rows: root.rows;
-            empty-text: "Δεν υπάρχουν παραστατικά.";
-            opened(i) => { root.open-document(i); }
-        }
-        if root.status != "": Text { text: root.status; color: root.failed ? Tone.ink(8) : Palette.foreground; wrap: word-wrap; }
     }
 }

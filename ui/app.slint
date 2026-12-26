@@ -1,7 +1,8 @@
 import { Button, ComboBox, LineEdit, Palette, ScrollView, Spinner, Switch } from "std-widgets.slint";
-import { Col, DocTable, Field, FieldList, Row, Tone, Totals } from "common.slint";
+import { Col, DocTable, Field, FieldList, FormRow, Row, Tone, Totals } from "common.slint";
 import { Agreement, Area, E3Line, E3Page, E3Result, Figure, Mark, Stroke, VatPage, YearPage, YearRow } from "reports.slint";
-import { DocWindow, ListWindow, Node, PartyWindow } from "windows.slint";
+import { DocWindow, ListWindow, Node } from "windows.slint";
+import { LedgerRow, PartiesPage, PartyRow, PartyWindow, PaymentForm } from "ledger.slint";
 import { Paper } from "paper.slint";
 import { Preview } from "preview.slint";
 import { FetchWindow } from "fetch.slint";
@@ -10,20 +11,14 @@ export { DocWindow, ListWindow, PartyWindow, FetchWindow, Calendar, Col }
 
 export struct CompanyForm { name: string, vat: string, user-id: string, key: string, prod: bool, quarterly: bool }
 
-component FormRow inherits VerticalLayout {
-    in property <string> label;
-    spacing: 4px;
-    Text { text: root.label; }
-    @children
-}
-
 component MenuItem inherits Rectangle {
     in property <string> text;
     in property <bool> active;
     in property <int> tone;
     in property <bool> enabled: true;
+    in property <bool> short;
     callback clicked();
-    height: 34px;
+    height: root.short ? 29px : 34px;
     border-radius: 4px;
     border-width: keys.has-focus ? 2px : 0px;
     border-color: Palette.foreground;
@@ -47,7 +42,7 @@ component MenuItem inherits Rectangle {
     Text { x: 28px; width: parent.width - 36px; height: 100%; vertical-alignment: center; overflow: elide; text: root.text; color: root.active ? Tone.on-ink : Palette.foreground; }
 }
 
-component MenuTitle inherits Text { height: 26px; vertical-alignment: bottom; font-size: 12px; font-weight: 600; opacity: 0.7; }
+component MenuTitle inherits Text { in property <bool> short; height: root.short ? 20px : 26px; vertical-alignment: bottom; font-size: 12px; font-weight: 600; opacity: 0.7; }
 
 export component AppWindow inherits Window {
     title: root.titles[root.page] + (root.has-company ? " — " + root.companies[root.company] : "") + " — myDATA";
@@ -62,10 +57,10 @@ export component AppWindow inherits Window {
     property <bool> narrow: root.width < 1180px;
     property <bool> short: root.height < 600px;
 
-    // 0 έσοδα, 1 έξοδα, 2 συνοπτικό βιβλίο, 3 Φ2, 4 εταιρείες και βάση
+    // 0 έσοδα, 1 έξοδα, 2 συνοπτικό βιβλίο, 3 Φ2, 4 εταιρείες και βάση, 5 πελάτες, 6 προμηθευτές
     in-out property <int> page;
-    property <[string]> titles: ["Βιβλίο εσόδων", "Βιβλίο εξόδων", "Συνοπτικό βιβλίο", "Δήλωση ΦΠΑ (Φ2)", "Εταιρεία και βάση"];
-    property <[int]> tones: [1, 2, 4, 3, 0];
+    property <[string]> titles: ["Βιβλίο εσόδων", "Βιβλίο εξόδων", "Συνοπτικό βιβλίο", "Δήλωση ΦΠΑ (Φ2)", "Εταιρεία και βάση", "Πελάτες", "Προμηθευτές"];
+    property <[int]> tones: [1, 2, 4, 3, 0, 1, 2];
     in property <[string]> companies;
     in-out property <int> company: -1;
     // Το ComboBox γυρίζει στο 0 και με άδεια λίστα.
@@ -99,6 +94,15 @@ export component AppWindow inherits Window {
     in property <[YearRow]> book-totals;
     in-out property <int> book-tab;
     in property <E3Page> e3;
+
+    in property <[string]> party-years;
+    in-out property <int> party-year;
+    in-out property <string> party-search;
+    in property <[PartyRow]> party-rows;
+    in property <PartyRow> party-total;
+    in-out property <int> party-selected: -1;
+    in-out property <int> party-sort;
+    in-out property <bool> party-descending;
 
     in-out property <int> vat-year;
     in property <[string]> vat-periods;
@@ -163,7 +167,7 @@ export component AppWindow inherits Window {
     callback open-database(string, bool);
 
     function go(page: int) {
-        if (root.page != page) { root.selected = -1; }
+        if (root.page != page) { root.selected = -1; root.party-selected = -1; }
         root.page = page;
         root.reload();
     }
@@ -176,7 +180,7 @@ export component AppWindow inherits Window {
             background: Palette.alternate-background;
             VerticalLayout {
                 padding: 12px;
-                spacing: 4px;
+                spacing: root.short ? 2px : 4px;
                 Text { text: "myDATA"; font-size: 20px; font-weight: 700; }
                 Rectangle { height: 4px; }
                 ComboBox {
@@ -186,17 +190,20 @@ export component AppWindow inherits Window {
                     current-index <=> root.company;
                     selected => { root.company-changed(); }
                 }
-                MenuTitle { text: "Βιβλία"; }
-                MenuItem { text: "Βιβλίο εσόδων"; active: root.page == 0; tone: 1; clicked => { root.go(0); } }
-                MenuItem { text: "Βιβλίο εξόδων"; active: root.page == 1; tone: 2; clicked => { root.go(1); } }
-                MenuTitle { text: "Αναλύσεις"; }
-                MenuItem { text: "Συνοπτικό βιβλίο"; active: root.page == 2; tone: 4; clicked => { root.go(2); } }
-                MenuItem { text: "Δήλωση ΦΠΑ (Φ2)"; active: root.page == 3; tone: 3; clicked => { root.go(3); } }
-                MenuTitle { text: "Ρυθμίσεις"; }
-                MenuItem { text: "Εταιρεία και βάση"; active: root.page == 4; clicked => { root.go(4); } }
+                MenuTitle { short: root.short; text: "Βιβλία"; }
+                MenuItem { short: root.short; text: "Βιβλίο εσόδων"; active: root.page == 0; tone: 1; clicked => { root.go(0); } }
+                MenuItem { short: root.short; text: "Βιβλίο εξόδων"; active: root.page == 1; tone: 2; clicked => { root.go(1); } }
+                MenuTitle { short: root.short; text: "Συναλλασσόμενοι"; }
+                MenuItem { short: root.short; text: "Πελάτες"; active: root.page == 5; tone: 1; clicked => { root.go(5); } }
+                MenuItem { short: root.short; text: "Προμηθευτές"; active: root.page == 6; tone: 2; clicked => { root.go(6); } }
+                MenuTitle { short: root.short; text: "Αναλύσεις"; }
+                MenuItem { short: root.short; text: "Συνοπτικό βιβλίο"; active: root.page == 2; tone: 4; clicked => { root.go(2); } }
+                MenuItem { short: root.short; text: "Δήλωση ΦΠΑ (Φ2)"; active: root.page == 3; tone: 3; clicked => { root.go(3); } }
+                MenuTitle { short: root.short; text: "Ρυθμίσεις"; }
+                MenuItem { short: root.short; text: "Εταιρεία και βάση"; active: root.page == 4; clicked => { root.go(4); } }
                 Rectangle { vertical-stretch: 1; }
-                MenuItem { text: "Ανάκτηση παραστατικών"; enabled: root.has-company; clicked => { root.fetch(); } }
-                MenuItem { text: "Νέο παράθυρο"; enabled: !root.no-database; clicked => { root.new-window(); } }
+                MenuItem { short: root.short; text: "Ανάκτηση παραστατικών"; enabled: root.has-company; clicked => { root.fetch(); } }
+                MenuItem { short: root.short; text: "Νέο παράθυρο"; enabled: !root.no-database; clicked => { root.new-window(); } }
             }
         }
         Rectangle { width: 1px; background: Palette.border; }
@@ -317,6 +324,21 @@ export component AppWindow inherits Window {
                 changed => { root.reload(); }
                 // Οι χειροκίνητες τιμές αφορούν μία περίοδο.
                 moved => { root.vat-credit = ""; root.vat-debit = ""; root.reload(); }
+            }
+            if root.page >= 5: PartiesPage {
+                vertical-stretch: 1;
+                customers: root.page == 5;
+                narrow: root.narrow;
+                years: root.party-years;
+                year <=> root.party-year;
+                search <=> root.party-search;
+                rows: root.party-rows;
+                total: root.party-total;
+                selected <=> root.party-selected;
+                sort-column <=> root.party-sort;
+                descending <=> root.party-descending;
+                changed => { root.reload(); }
+                opened(vat) => { root.open-party(vat); }
             }
             if root.page == 4: VerticalLayout {
                 vertical-stretch: 1;
