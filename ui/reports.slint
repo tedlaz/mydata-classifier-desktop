@@ -190,7 +190,6 @@ export component YearPage inherits VerticalLayout {
     in-out property <bool> quarterly;
     in-out property <bool> unclassified;
     in property <int> unclassified-count;
-    in property <[Figure]> figures;
     // Έσοδα − κόστος − έξοδα − αποσβέσεις = κέρδος, το τελευταίο.
     in property <[Figure]> profit;
     in property <string> assets;
@@ -219,49 +218,6 @@ export component YearPage inherits VerticalLayout {
         if root.tab == 1: FillButton { tone: 8; label: "Αποθήκευση σε PDF"; clicked => { root.save(); } }
     }
     if root.tab == 1: E3View { vertical-stretch: 1; data: root.e3; opened(i) => { root.account-opened(i); } }
-    if root.tab == 0: HorizontalLayout {
-        spacing: 10px;
-        for f in root.figures: Card {
-            preferred-width: 0px;
-            clip: true;
-            horizontal-stretch: 1;
-            VerticalLayout {
-                padding: 10px;
-                spacing: 2px;
-                Text { text: f.label; opacity: 0.7; overflow: elide; }
-                Text { text: f.value; font-size: 20px; font-weight: 600; color: Tone.ink(f.tone); }
-            }
-            Rectangle { x: 0px; width: 5px; background: Tone.ink(f.tone); }
-        }
-    }
-    if root.tab == 0: Card {
-        clip: true;
-        vertical-stretch: 0;
-        VerticalLayout {
-            padding: 1px;
-            HorizontalLayout {
-                height: 60px;
-                for f[i] in root.profit: Rectangle {
-                    preferred-width: 0px;
-                    horizontal-stretch: 1;
-                    background: i == root.profit.length - 1 ? Tone.fill(f.tone) : transparent;
-                    VerticalLayout {
-                        padding: 8px; padding-left: 12px;
-                        spacing: 2px;
-                        Text { text: f.label; font-size: 12px; overflow: elide; color: i == root.profit.length - 1 ? Tone.on-fill : Palette.foreground; }
-                        Text { text: f.value; font-size: i == root.profit.length - 1 ? 20px : 16px; font-weight: 700; color: i == root.profit.length - 1 ? Tone.on-fill : Tone.ink(f.tone); }
-                    }
-                }
-            }
-            Rectangle { height: 1px; background: Tone.line; }
-            HorizontalLayout {
-                padding: 6px; padding-left: 12px; padding-right: 12px;
-                spacing: 16px;
-                Text { text: "Εκτός κέρδους, αγορές παγίων: " + root.assets; font-size: 12px; opacity: 0.75; }
-                Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; horizontal-alignment: right; text: root.profit-note; font-size: 12px; font-weight: 600; color: Tone.ink(5); wrap: word-wrap; }
-            }
-        }
-    }
     if root.tab == 0: Card {
         vertical-stretch: 1;
         clip: true;
@@ -288,6 +244,35 @@ export component YearPage inherits VerticalLayout {
         }
     }
     if root.tab == 0: Text { text: "Ποσά σε €. Τα πιστωτικά αφαιρούνται. Πάτησε μια γραμμή για τα παραστατικά της."; opacity: 0.7; }
+    // Τελευταίο στην οθόνη: το κέρδος της χρήσης.
+    if root.tab == 0: Card {
+        clip: true;
+        vertical-stretch: 0;
+        VerticalLayout {
+            padding: 1px;
+            HorizontalLayout {
+                height: 50px;
+                for f[i] in root.profit: Rectangle {
+                    preferred-width: 0px;
+                    horizontal-stretch: 1;
+                    background: i == root.profit.length - 1 ? Tone.fill(f.tone) : transparent;
+                    VerticalLayout {
+                        padding: 5px; padding-left: 12px;
+                        spacing: 0px;
+                        Text { text: f.label; font-size: 12px; overflow: elide; color: i == root.profit.length - 1 ? Tone.on-fill : Palette.foreground; }
+                        Text { text: f.value; font-size: i == root.profit.length - 1 ? 20px : 16px; font-weight: 700; color: i == root.profit.length - 1 ? Tone.on-fill : Tone.ink(f.tone); }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Tone.line; }
+            HorizontalLayout {
+                padding: 4px; padding-left: 12px; padding-right: 12px;
+                spacing: 16px;
+                Text { text: "Εκτός κέρδους, αγορές παγίων: " + root.assets; font-size: 12px; opacity: 0.75; }
+                Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; horizontal-alignment: right; text: root.profit-note; font-size: 12px; font-weight: 600; color: Tone.ink(5); wrap: word-wrap; }
+            }
+        }
+    }
 }
 
 component Print inherits Text {

@@ -32,18 +32,12 @@ slint::include_modules!();
 
 /// Πιστωτικά: μειώνουν έσοδα/έξοδα (όπως CREDIT_INVOICE_TYPES του mydata-classifier).
 const CREDIT: [&str; 5] = ["4", "5.1", "5.2", "11.4", "13.31"];
-// Τιμές του `dialog` στο app.slint (FETCH: μόνο ως επόμενη ενέργεια).
+// Τιμές του `dialog` στο app.slint.
 const EDIT: i32 = 2;
-const UNLOCK: i32 = 3;
-const CREATE_USER: i32 = 4;
 /// Κλείσιμο υπολοίπων πολλών συναλλασσομένων.
 const CLOSING: i32 = 7;
-const FETCH: i32 = 5;
 const DELETE: i32 = 6;
-/// Λήψη ενός παραστατικού για την Ανάλυση MARK (μόνο ως επόμενη ενέργεια).
-const LOOKUP: i32 = 8;
-/// Λήψη στο άνοιγμα της εφαρμογής (μόνο ως επόμενη ενέργεια).
-const STARTUP: i32 = 9;
+const PASSWORD: i32 = 10;
 const NO_XML: &str = "Δεν υπάρχει αποθηκευμένο XML (τοπική εγγραφή του mydata-classifier).";
 const BAD_DATES: &str = "Δώσε έγκυρες ημερομηνίες (ηη/μμ/εεεε), με το «Από» πριν από το «Έως».";
 
@@ -57,6 +51,11 @@ struct State {
     vault: Option<Vault>,
     /// Το κλειδί φυλάσσεται στον υπολογιστή: ανοίγει χωρίς κωδικό.
     remembered: bool,
+    /// Εκκρεμεί η λήψη στο άνοιγμα της εφαρμογής (περιμένει τον κωδικό).
+    fetch_due: bool,
+    login: Option<LoginWindow>,
+    /// Το κύριο παράθυρο έχει ανοίξει στην αποθηκευμένη θέση του.
+    placed: std::cell::Cell<bool>,
     /// Ανοιχτά παράθυρα (τα κλειστά φεύγουν στο επόμενο άνοιγμα).
     windows: Vec<AppWindow>,
     lists: Vec<ListWindow>,
@@ -503,12 +502,6 @@ fn reload_year(ui: &AppWindow, state: &State, view: &mut View, company: &Company
     ui.set_book_rows(model(rows));
     ui.set_book_totals(model(totals));
     let figure = |label: &str, v: f64, tone| Figure { label: label.into(), value: format!("{} €", money(v)).into(), tone };
-    ui.set_book_figures(model(vec![
-        figure("Έσοδα", inc[0], 1),
-        figure("Έξοδα", exp[0], 2),
-        figure("Υπόλοιπο εσ. − εξ.", diff[0], if diff[0] < 0.0 { 8 } else { 1 }),
-        figure("ΦΠΑ εκροών − εισροών", diff[1], 3),
-    ]));
     ui.set_book_profit(model(vec![
         figure("Έσοδα Ε3", p.income, 1),
         figure("− Κόστος πωληθέντων", p.cogs, 2),
@@ -815,7 +808,7 @@ fn open_document(shared: &Shared, company: i64, mark: &str) -> Result<(), String
         }
     });
     w.show().map_err(|e| e.to_string())?;
-    fit(&w, false);
+    fit(&w, Place::Over(anchor(&state)));
     state.documents.push((key, w));
     Ok(())
 }
@@ -878,7 +871,7 @@ fn open_mark(shared: &Shared, company: i64, mark: &str) -> Result<(), String> {
     });
 
     w.show().map_err(|e| e.to_string())?;
-    fit(&w, false);
+    fit(&w, Place::Over(anchor(&state)));
     state.marks.push((key, w));
     Ok(())
 }
@@ -920,11 +913,6 @@ fn lookup(ui: &AppWindow, state: &mut State) -> Result<(), String> {
     w.set_failed(true);
     if ui.get_busy() {
         w.set_status("Περίμενε να τελειώσει η ανάκτηση και ξαναδοκίμασε.".into());
-        return Ok(());
-    }
-    if !unlocked(ui, state, LOOKUP) {
-        w.set_failed(false);
-        w.set_status("Δώσε τον κωδικό της βάσης στο κύριο παράθυρο.".into());
         return Ok(());
     }
     state.wanted = None;
@@ -1399,7 +1387,7 @@ fn open_party(shared: &Shared, company: i64, vat: &str) -> Result<(), String> {
     });
     w.invoke_changed();
     w.show().map_err(|e| e.to_string())?;
-    fit(&w, false);
+    fit(&w, Place::Over(anchor(&shared.borrow())));
     Ok(())
 }
 
@@ -1603,29 +1591,128 @@ fn open_list(ui: &AppWindow, shared: &Shared, state: &mut State, company: i64, h
         }
     });
     w.show().map_err(|e| e.to_string())?;
-    fit(&w, false);
+    fit(&w, Place::Over(anchor(&state)));
     state.lists.push(w);
     Ok(())
 }
 
-/// Τα κλειδιά είναι κρυπτογραφημένα: πριν από ανάκτηση ή αλλαγή εταιρείας ζητά τον κωδικό της βάσης (ή ορίζει
-/// πρώτο χρήστη) και συνεχίζει μετά με την ενέργεια `then`.
-fn unlocked(ui: &AppWindow, state: &State, then: i32) -> bool {
-    if state.vault.is_some() {
-        return true;
+/// Κλειδωμένη βάση: φαίνεται μόνο το παράθυρο εισόδου.
+fn locked(state: &State) -> bool {
+    state.login.as_ref().is_some_and(|w| w.window().is_visible())
+}
+
+/// Μετά από άνοιγμα βάσης ή σωστό κωδικό: ανοίγει τα κύρια παράθυρα, ή ζητά τον κωδικό (σε βάση χωρίς χρήστη, ορίζει
+/// τον πρώτο). Το ένα εμφανίζεται πριν κρυφτεί το άλλο: χωρίς κανένα παράθυρο η εφαρμογή κλείνει.
+fn enter(shared: &Shared) -> Result<(), String> {
+    if shared.borrow().vault.is_none() {
+        return ask_password(shared);
     }
-    match db::auth_record(&state.conn) {
-        Ok(rec) => {
-            ui.set_login_user(rec.as_ref().map(|r| r.user.clone()).unwrap_or_default().into());
-            ui.set_login_password("".into());
-            ui.set_login_remember(false);
-            ui.set_form_error("".into());
-            ui.set_after_login(then);
-            ui.set_dialog(if rec.is_some() { UNLOCK } else { CREATE_USER });
+    let due = {
+        let mut st = shared.borrow_mut();
+        reload_companies(&mut st)?;
+        std::mem::take(&mut st.fetch_due)
+    };
+    reload_all(shared);
+    reveal(&shared.borrow())?;
+    let first = shared.borrow().windows.first().map(|w| w.as_weak());
+    if let Some(ui) = first.filter(|_| due).and_then(|w| w.upgrade()) {
+        ui.invoke_startup();
+    }
+    Ok(())
+}
+
+fn reveal(state: &State) -> Result<(), String> {
+    for w in state.windows.iter().filter(|w| !w.window().is_visible()) {
+        if state.placed.get() { w.show() } else { unveil(w) }.map_err(|e| e.to_string())?;
+    }
+    state.placed.set(true); // από εδώ και πέρα κρύβονται μόνο όσο ζητιέται κωδικός, και μένουν στη θέση τους
+    state.login.iter().for_each(|w| drop(w.hide()));
+    Ok(())
+}
+
+/// Το πρώτο κύριο παράθυρο, εκεί και όσο ήταν όταν έκλεισε η εφαρμογή.
+fn unveil(w: &AppWindow) -> Result<(), slint::PlatformError> {
+    let Some((place, maximized)) = saved_place(&layout()) else {
+        w.show()?;
+        fit(w, Place::Here);
+        return Ok(());
+    };
+    // Πριν εμφανιστεί, για να μη φαίνεται να μετακινείται.
+    w.window().set_position(slint::PhysicalPosition::new(place.x, place.y));
+    w.window().set_size(slint::PhysicalSize::new(place.w as u32, place.h as u32));
+    w.window().set_maximized(maximized);
+    w.show()?;
+    fit(w, Place::Saved);
+    Ok(())
+}
+
+fn ask_password(shared: &Shared) -> Result<(), String> {
+    let rec = db::auth_record(&shared.borrow().conn)?;
+    let w = shared.borrow().login.as_ref().map(|w| w.clone_strong());
+    let w = w.map_or_else(|| login_window(shared).map_err(|e| e.to_string()), Ok)?;
+    let mut st = shared.borrow_mut();
+    let path = db::path(&st.conn);
+    let part = |p: Option<&std::ffi::OsStr>| SharedString::from(p.unwrap_or_default().to_string_lossy().as_ref());
+    w.set_file(part(path.file_name()));
+    w.set_folder(part(path.parent().map(|p| p.as_os_str())));
+    w.set_create(rec.is_none());
+    w.set_user(rec.map(|r| r.user).unwrap_or_default().into());
+    w.set_password("".into());
+    w.set_remember(false);
+    w.set_error("".into());
+    if !locked(&st) {
+        if let Some(ui) = st.windows.iter().find(|w| w.window().is_visible()) {
+            keep_place(ui);
         }
-        Err(e) => say(ui, &e, true),
+        w.show().map_err(|e| e.to_string())?;
+        fit(&w, Place::Over(saved_place(&layout()).map(|(place, _)| place)));
     }
-    false
+    w.invoke_start();
+    st.login = Some(w);
+    // Στην εκκίνηση τα κύρια δεν έχουν ανοίξει ακόμα· όσα έκλεισε ο χρήστης δεν ξανανοίγουν.
+    if st.windows.iter().any(|w| w.window().is_visible()) {
+        st.forget_closed();
+        st.windows.iter().for_each(|w| drop(w.hide()));
+    }
+    Ok(())
+}
+
+fn login_window(shared: &Shared) -> Result<LoginWindow, slint::PlatformError> {
+    let w = LoginWindow::new()?;
+    let (weak, st) = (w.as_weak(), Rc::downgrade(shared));
+    w.on_login(move || {
+        let (w, Some(st)) = (weak.unwrap(), st.upgrade()) else { return };
+        let done = login(&mut st.borrow_mut(), w.get_create(), w.get_user().trim(), &w.get_password());
+        if let Err(e) = done {
+            w.set_error(e.into());
+            return w.invoke_start();
+        }
+        w.set_password("".into());
+        let mut problem = None;
+        if w.get_remember() {
+            let mut st = st.borrow_mut();
+            let kept = db::auth_record(&st.conn).and_then(|rec| match (&st.vault, rec) {
+                (Some(v), Some(rec)) => v.remember(&rec),
+                _ => Err("Η βάση είναι κλειδωμένη.".into()),
+            });
+            st.remembered = kept.is_ok();
+            problem = kept.err();
+        }
+        if let Err(e) = enter(&st) {
+            w.set_error(e.into());
+        } else if let (Some(e), Some(ui)) = (problem, st.borrow().windows.first()) {
+            say(ui, &e, true);
+        }
+    });
+    // Το άνοιγμα αρχείου το κάνει το κύριο παράθυρο, κρυμμένο.
+    let st = Rc::downgrade(shared);
+    w.on_choose_database(move || {
+        let ui = st.upgrade().and_then(|st| st.borrow().windows.first().map(|w| w.as_weak()));
+        if let Some(ui) = ui.and_then(|w| w.upgrade()) {
+            ui.invoke_choose_database(false);
+        }
+    });
+    Ok(w)
 }
 
 /// Ξεκλείδωμα χωρίς κωδικό, αν ο χρήστης το έχει επιλέξει για αυτή τη βάση.
@@ -1634,11 +1721,33 @@ fn recall(state: &mut State) {
     state.remembered = state.vault.is_some();
 }
 
+fn acceptable(user: &str, password: &str) -> Result<(), String> {
+    if user.is_empty() || password.chars().count() < 3 {
+        return Err("Δώσε όνομα χρήστη και κωδικό με τουλάχιστον 3 χαρακτήρες.".into());
+    }
+    Ok(())
+}
+
+/// Νέος κωδικός της βάσης. Αν ήταν αποθηκευμένος στον υπολογιστή, μένει. Επιστρέφει τι δεν πήγε καλά μετά την αλλαγή.
+fn change_password(state: &mut State, old: &str, user: &str, new: &str, again: &str) -> Result<Option<String>, String> {
+    acceptable(user, new)?;
+    if new != again {
+        return Err("Ο νέος κωδικός δεν είναι ίδιος και στις δύο θέσεις.".into());
+    }
+    let (vault, before, after) = db::change_auth(&mut state.conn, old, user, new)?;
+    let mut problem = None;
+    if state.remembered {
+        problem = vault.remember(&after).and_then(|()| auth::forget(&before)).err();
+        state.remembered = Vault::recall(&after).is_some();
+    }
+    state.vault = Some(vault);
+    state.windows.iter().for_each(|w| w.set_remembered(state.remembered));
+    Ok(problem)
+}
+
 fn login(state: &mut State, create: bool, user: &str, password: &str) -> Result<(), String> {
     let vault = if create {
-        if user.is_empty() || password.chars().count() < 8 {
-            return Err("Δώσε όνομα χρήστη και κωδικό με τουλάχιστον 8 χαρακτήρες.".into());
-        }
+        acceptable(user, password)?;
         db::create_auth(&mut state.conn, user, password)?
     } else {
         Vault::unlock(&db::auth_record(&state.conn)?.ok_or("Η βάση δεν έχει χρήστη.")?, user, password)?
@@ -1762,7 +1871,7 @@ fn open_fetch(ui: &AppWindow, shared: &Shared, state: &mut State, company: &Comp
         }
     });
     w.show().map_err(|e| e.to_string())?;
-    fit(&w, false);
+    fit(&w, Place::Over(anchor(&state)));
     state.fetching = Some((company.id, w));
     Ok(())
 }
@@ -1779,9 +1888,6 @@ fn startup(ui: &AppWindow, state: &State) -> Result<(), String> {
         if !state.companies.is_empty() {
             say(ui, "Η λήψη στο άνοιγμα χρειάζεται πρώτα μια αρχική λήψη από την «Ανάκτηση παραστατικών».", false);
         }
-        return Ok(());
-    }
-    if !unlocked(ui, state, STARTUP) {
         return Ok(());
     }
     fetch(ui, None, state, &ready, Job::New, Local::now().date_naive())
@@ -1946,9 +2052,12 @@ fn zoom(chosen: f32, screen: (f32, f32)) -> f32 {
 /// Το μικρότερο μέγεθος κάθε παραθύρου: τα min-width και min-height του .slint.
 trait Least: ComponentHandle {
     const LEAST: (f32, f32);
+    /// Αν δεν χωρά στην οθόνη, μεγιστοποιείται.
+    const MAXIMIZE: bool = false;
 }
 impl Least for AppWindow {
     const LEAST: (f32, f32) = (800.0, 480.0);
+    const MAXIMIZE: bool = true;
 }
 impl Least for DocWindow {
     const LEAST: (f32, f32) = (640.0, 400.0);
@@ -1962,13 +2071,94 @@ impl Least for PartyWindow {
 impl Least for MarkWindow {
     const LEAST: (f32, f32) = (700.0, 460.0);
 }
+impl Least for LoginWindow {
+    const LEAST: (f32, f32) = (420.0, 470.0);
+}
 impl Least for FetchWindow {
     const LEAST: (f32, f32) = (680.0, 520.0);
 }
 
+/// Παράθυρο σε pixel της επιφάνειας εργασίας.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Rect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+impl Rect {
+    fn middle(self) -> (i32, i32) {
+        (self.x + self.w / 2, self.y + self.h / 2)
+    }
+
+    fn holds(self, (x, y): (i32, i32)) -> bool {
+        (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Place {
+    /// Όπου είναι, ή όπου το έβαλε το σύστημα.
+    Here,
+    /// Εκεί που το άφησε ο χρήστης, αν υπάρχει ακόμα εκείνη η οθόνη.
+    Saved,
+    /// Στο κέντρο του κύριου παραθύρου, ή της οθόνης.
+    Over(Option<Rect>),
+}
+
+fn screen(m: &slint::winit_030::winit::monitor::MonitorHandle) -> Rect {
+    Rect { x: m.position().x, y: m.position().y, w: m.size().width as i32, h: m.size().height as i32 }
+}
+
+/// Θέση και εσωτερικό μέγεθος του κύριου παραθύρου όταν έκλεισε, και αν ήταν μεγιστοποιημένο.
+fn saved_place(layout: &serde_json::Value) -> Option<(Rect, bool)> {
+    let saved = &layout["window"];
+    let get = |key: &str| saved[key].as_i64().and_then(|v| i32::try_from(v).ok()).filter(|v| v.abs() < 100_000);
+    let place = Rect { x: get("x")?, y: get("y")?, w: get("w")?, h: get("h")? };
+    (place.w >= 200 && place.h >= 200).then_some((place, saved["maximized"].as_bool().unwrap_or(false)))
+}
+
+fn keep_place(ui: &AppWindow) {
+    use slint::winit_030::WinitWindowAccessor;
+    let now = ui.window().with_winit_window(|native| {
+        let (at, size) = (native.outer_position().ok()?, native.inner_size());
+        let mut place = Rect { x: at.x, y: at.y, w: size.width as i32, h: size.height as i32 };
+        if native.is_minimized() == Some(true) {
+            return None;
+        }
+        if native.is_maximized() {
+            // Μένει το μέγεθος που θα έχει όταν πάψει να είναι μεγιστοποιημένο, στην οθόνη όπου είναι τώρα.
+            let screen = screen(&native.current_monitor()?);
+            place = match saved_place(&layout()) {
+                Some((old, _)) if screen.holds(old.middle()) => old,
+                _ => Rect { x: screen.x + screen.w / 8, y: screen.y + screen.h / 8, w: screen.w * 3 / 4, h: screen.h * 3 / 4 },
+            };
+        }
+        Some((place, native.is_maximized()))
+    });
+    if let Some((p, maximized)) = now.flatten() {
+        write_layout("window", serde_json::json!({"x": p.x, "y": p.y, "w": p.w, "h": p.h, "maximized": maximized}));
+    }
+}
+
+/// Το κύριο παράθυρο όπου δουλεύει ο χρήστης, για να ανοίξουν τα άλλα στο κέντρο του.
+fn anchor(state: &State) -> Option<Rect> {
+    use slint::winit_030::WinitWindowAccessor;
+    let place = |w: &AppWindow| {
+        w.window().with_winit_window(|native| {
+            let (at, size) = (native.outer_position().ok()?, native.outer_size());
+            let shown = w.window().is_visible() && native.is_minimized() != Some(true);
+            shown.then_some((native.has_focus(), Rect { x: at.x, y: at.y, w: size.width as i32, h: size.height as i32 }))
+        })?
+    };
+    let all: Vec<_> = state.windows.iter().filter_map(place).collect();
+    all.iter().find(|(focused, _)| *focused).or(all.first()).map(|(_, rect)| *rect)
+}
+
 /// Μέγεθος γραμμάτων και, αν το παράθυρο δεν είναι μεγιστοποιημένο, μέγεθος και θέση ώστε να χωρά ολόκληρο στην οθόνη
-/// (π.χ. 1360×768, ή κλίμακα 125%). `maximize`: αν δεν χωρά, μεγιστοποιείται.
-fn fit<W: Least + 'static>(w: &W, maximize: bool) {
+/// (π.χ. 1360×768, ή κλίμακα 125%).
+fn fit<W: Least + 'static>(w: &W, place: Place) {
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
     // Αλλαγή κλίμακας του συστήματος ή άλλη οθόνη: το Slint ξεχνά τη μεγέθυνση. Το μέγεθος το ορίζει το σύστημα.
     // ponytail: οθόνη με ίδια κλίμακα και άλλη ανάλυση δεν ειδοποιεί· εκεί η μεγέθυνση αλλάζει στο επόμενο άνοιγμα.
@@ -1994,13 +2184,24 @@ fn fit<W: Least + 'static>(w: &W, maximize: bool) {
             return;
         }
         let Some(monitor) = native.current_monitor().or_else(|| native.primary_monitor()) else { return };
+        let monitor = match place {
+            Place::Over(Some(over)) => native.available_monitors().find(|m| screen(m).holds(over.middle())).unwrap_or(monitor),
+            _ => monitor,
+        };
         // ponytail: το winit δεν δίνει τον ελεύθερο χώρο· 48px είναι η γραμμή εργασιών των Windows, κάτω.
         let bar = (48.0 * native.scale_factor()) as u32;
         let (room, outer, inner) = (monitor.size(), native.outer_size(), native.inner_size());
         let frame = (outer.width - inner.width, outer.height - inner.height);
+        if let (Place::Saved, Ok(at)) = (place, native.outer_position()) {
+            let now = Rect { x: at.x, y: at.y, w: outer.width as i32, h: outer.height as i32 };
+            // Λίγο μεγαλύτερο επιτρέπεται: στα Windows το πλαίσιο έχει αόρατο περιθώριο.
+            if screen(&monitor).holds(now.middle()) && now.w <= room.width as i32 + 32 && now.h <= room.height as i32 + 32 {
+                return;
+            }
+        }
         let wanted = ((inner.width as f32 * ratio).round() as u32 + frame.0, (inner.height as f32 * ratio).round() as u32 + frame.1);
         let (width, height) = fitted(wanted, (room.width, room.height.saturating_sub(bar)));
-        if maximize && (width, height) != wanted {
+        if W::MAXIMIZE && (width, height) != wanted {
             return w.window().set_maximized(true);
         }
         if (width, height) != (outer.width, outer.height) {
@@ -2009,8 +2210,13 @@ fn fit<W: Least + 'static>(w: &W, maximize: bool) {
         // Να μη βγαίνει έξω δεξιά ή κάτω από εκεί που το έβαλε το σύστημα. Στο Wayland η θέση δεν είναι γνωστή.
         if let Ok(at) = native.outer_position() {
             let (left, top) = (monitor.position().x, monitor.position().y);
-            let x = at.x.min(left + (room.width - width) as i32).max(left);
-            let y = at.y.min(top + room.height.saturating_sub(bar + height) as i32).max(top);
+            let last = (left + (room.width - width) as i32, top + room.height.saturating_sub(bar + height) as i32);
+            let (x, y) = match place {
+                Place::Over(Some(over)) => (over.middle().0 - width as i32 / 2, over.middle().1 - height as i32 / 2),
+                Place::Over(None) => ((left + last.0) / 2, (top + last.1) / 2),
+                _ => (at.x, at.y),
+            };
+            let (x, y) = (x.min(last.0).max(left), y.min(last.1).max(top));
             if (x, y) != (at.x, at.y) {
                 w.window().set_position(slint::PhysicalPosition::new(x, y));
             }
@@ -2261,7 +2467,6 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
         let (ui, shared) = (weak.unwrap(), &st);
         let mut st = st.borrow_mut();
         if let Some(company) = st.company(&ui).cloned()
-            && unlocked(&ui, &st, FETCH)
             && let Err(e) = open_fetch(&ui, shared, &mut st, &company)
         {
             say(&ui, &e, true);
@@ -2271,7 +2476,19 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
     let (weak, st) = (ui.as_weak(), state.clone());
     ui.on_open_dialog(move |mode| {
         let (ui, st) = (weak.unwrap(), st.borrow());
-        if mode != DELETE && !unlocked(&ui, &st, mode) {
+        if mode == PASSWORD {
+            match db::auth_record(&st.conn) {
+                Ok(Some(rec)) => {
+                    ui.set_login_user(rec.user.into());
+                    ui.set_login_password("".into());
+                    ui.set_new_password("".into());
+                    ui.set_new_password_again("".into());
+                    ui.set_form_error("".into());
+                    ui.set_dialog(PASSWORD);
+                }
+                Ok(None) => say(&ui, "Η βάση δεν έχει χρήστη.", true),
+                Err(e) => say(&ui, &e, true),
+            }
             return;
         }
         let current = st.company(&ui).filter(|_| mode == EDIT || mode == DELETE).cloned();
@@ -2291,34 +2508,17 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
     });
 
     let (weak, st) = (ui.as_weak(), state.clone());
-    ui.on_login(move || {
+    ui.on_change_password(move || {
         let ui = weak.unwrap();
-        let done = login(&mut st.borrow_mut(), ui.get_dialog() == CREATE_USER, ui.get_login_user().trim(), &ui.get_login_password());
-        match done {
-            Ok(()) => {
+        let (old, new, again) = (ui.get_login_password(), ui.get_new_password(), ui.get_new_password_again());
+        match change_password(&mut st.borrow_mut(), &old, ui.get_login_user().trim(), &new, &again) {
+            Ok(problem) => {
                 ui.set_login_password("".into());
+                ui.set_new_password("".into());
+                ui.set_new_password_again("".into());
                 ui.set_dialog(0);
-                if ui.get_login_remember() {
-                    let kept = {
-                        let mut st = st.borrow_mut();
-                        let kept = db::auth_record(&st.conn).and_then(|rec| match (&st.vault, rec) {
-                            (Some(v), Some(rec)) => v.remember(&rec),
-                            _ => Err("Η βάση είναι κλειδωμένη.".into()),
-                        });
-                        st.remembered = kept.is_ok();
-                        st.windows.iter().for_each(|w| w.set_remembered(st.remembered));
-                        kept
-                    };
-                    if let Err(e) = kept {
-                        say(&ui, &e, true);
-                    }
-                }
-                match ui.get_after_login() {
-                    FETCH => ui.invoke_fetch(),
-                    LOOKUP => ui.invoke_lookup(),
-                    STARTUP => ui.invoke_startup(),
-                    mode => ui.invoke_open_dialog(mode),
-                }
+                let done = "Ο κωδικός άλλαξε. Ισχύει και στο mydata-classifier.";
+                say(&ui, &problem.as_ref().map_or(done.into(), |e| format!("{done} {e}")), problem.is_some());
             }
             Err(e) => ui.set_form_error(e.into()),
         }
@@ -2330,9 +2530,9 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
         let mut st = st.borrow_mut();
         match db::auth_record(&st.conn).and_then(|rec| rec.map_or(Ok(()), |rec| auth::forget(&rec))) {
             Ok(()) => {
-                (st.vault, st.remembered) = (None, false);
+                st.remembered = false;
                 st.windows.iter().for_each(|w| w.set_remembered(false));
-                say(&ui, "Ο κωδικός δεν είναι πια αποθηκευμένος. Θα ζητηθεί στην επόμενη ανάκτηση.", false);
+                say(&ui, "Ο κωδικός δεν είναι πια αποθηκευμένος. Θα ζητηθεί στο επόμενο άνοιγμα της εφαρμογής.", false);
             }
             Err(e) => say(&ui, &e, true),
         }
@@ -2370,6 +2570,10 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
             let expected = if c.vat.trim().is_empty() { &c.name } else { &c.vat };
             if ui.get_delete_confirm().trim() != expected.trim() {
                 return Err("Δεν ταιριάζει. Η εταιρεία δεν διαγράφηκε.".to_string());
+            }
+            // Και εδώ: άλλο παράθυρο μπορεί να διέγραψε τις υπόλοιπες όσο ήταν ανοιχτή η φόρμα.
+            if st.companies.len() < 2 {
+                return Err("Η μοναδική εταιρεία της βάσης δεν διαγράφεται.".to_string());
             }
             db::delete_company(&st.conn, c.id)?;
             let scrubbed = db::scrub(&st.conn);
@@ -2423,13 +2627,13 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
         let st = st.borrow();
         st.windows.iter().for_each(|w| {
             w.set_zoom(i);
-            fit(w, true);
+            fit(w, Place::Here);
         });
-        st.lists.iter().for_each(|w| fit(w, false));
-        st.documents.iter().for_each(|(_, w)| fit(w, false));
-        st.parties.iter().for_each(|(_, w)| fit(w, false));
-        st.marks.iter().for_each(|(_, w)| fit(w, false));
-        st.fetching.iter().for_each(|(_, w)| fit(w, false));
+        st.lists.iter().for_each(|w| fit(w, Place::Here));
+        st.documents.iter().for_each(|(_, w)| fit(w, Place::Here));
+        st.parties.iter().for_each(|(_, w)| fit(w, Place::Here));
+        st.marks.iter().for_each(|(_, w)| fit(w, Place::Here));
+        st.fetching.iter().for_each(|(_, w)| fit(w, Place::Here));
     });
 
     ui.set_fetch_on_open(layout()["fetch-on-open"].as_bool().unwrap_or(false));
@@ -2485,23 +2689,32 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
                 w.set_dialog(0); // φόρμα της προηγούμενης βάσης δεν αποθηκεύεται στη νέα
                 w.set_selected(-1);
                 w.set_company(-1);
+                w.set_companies(model(vec![]));
             }
-            reload_companies(&mut st)?;
+            st.companies.clear();
+            st.fetch_due = false; // μόνο στο άνοιγμα της εφαρμογής
             Ok(db::path(&st.conn))
         })();
+        let opened = opened.and_then(|path| enter(&st).map(|()| path));
         match opened {
-            Ok(path) => {
-                reload_all(&st);
-                say(&ui, &format!("Ανοιχτή βάση: {}", path.display()), false);
-            }
-            Err(e) => say(&ui, &e, true),
+            Ok(path) => say(&ui, &format!("Ανοιχτή βάση: {}", path.display()), false),
+            Err(e) => match &st.borrow().login {
+                Some(w) if w.window().is_visible() => w.set_error(e.into()),
+                _ => say(&ui, &e, true),
+            },
         }
     });
 
-    ui.show()?;
-    fit(&ui, true);
+    let weak = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        weak.upgrade().iter().for_each(keep_place);
+        slint::CloseRequestResponse::HideWindow
+    });
     state.borrow_mut().windows.push(ui.clone_strong());
+    // Το πρώτο το ανοίγει το `enter`, μετά τον κωδικό.
     if like.is_some() {
+        ui.show()?;
+        fit(&ui, Place::Here);
         ui.invoke_reload();
     }
     Ok(ui)
@@ -2516,22 +2729,17 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         Err(e) => (Connection::open_in_memory().expect("SQLite"), Some(e)),
     };
-    let state = Rc::new(RefCell::new(State { conn, companies: vec![], vault: None, remembered: false, windows: vec![], lists: vec![], documents: vec![], parties: vec![], fetching: None, marks: vec![], wanted: None }));
+    let state = Rc::new(RefCell::new(State { conn, companies: vec![], vault: None, remembered: false, fetch_due: false, login: None, placed: Default::default(), windows: vec![], lists: vec![], documents: vec![], parties: vec![], fetching: None, marks: vec![], wanted: None }));
     recall(&mut state.borrow_mut());
     let ui = open_window(&state, None)?;
-    let problem = problem.or_else(|| reload_companies(&mut state.borrow_mut()).err());
-    match problem {
-        Some(e) => {
-            ui.set_no_database(true);
-            ui.set_page(4);
-            say(&ui, &e, true);
-        }
-        None => {
-            ui.invoke_reload();
-            if ui.get_fetch_on_open() {
-                ui.invoke_startup();
-            }
-        }
+    state.borrow_mut().fetch_due = ui.get_fetch_on_open();
+    let problem = problem.or_else(|| enter(&state).err());
+    if let Some(e) = problem {
+        ui.set_no_database(true);
+        ui.set_page(4);
+        say(&ui, &e, true);
+        unveil(&ui)?;
+        state.borrow().placed.set(true);
     }
     drop(ui);
     let done = slint::run_event_loop(); // έως ότου κλείσει το τελευταίο παράθυρο
@@ -2543,6 +2751,11 @@ fn main() -> Result<(), slint::PlatformError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_passwords() {
+        assert!(acceptable("me", "12").is_err() && acceptable("", "123").is_err() && acceptable("me", "αβγ").is_ok());
+    }
 
     #[test]
     fn calendar() {
@@ -2560,6 +2773,16 @@ mod tests {
         assert_eq!(fitted((1296, 811), (1360, 720)), (1296, 720));
         assert_eq!(fitted((1616, 1016), (1360, 708)), (1360, 708));
         assert_eq!(fitted((1296, 811), (1920, 1032)), (1296, 811));
+    }
+
+    #[test]
+    fn remembers_the_window() {
+        let read = |s: &str| saved_place(&serde_json::from_str(s).unwrap());
+        let place = Rect { x: -1500, y: 20, w: 1300, h: 800 };
+        assert_eq!(read(r#"{"window":{"x":-1500,"y":20,"w":1300,"h":800,"maximized":true}}"#), Some((place, true)));
+        assert_eq!(read(r#"{"window":{"x":-1500,"y":20,"w":0,"h":800}}"#), None);
+        assert_eq!(read(r#"{"zoom":1.0}"#), None);
+        assert!(Rect { x: -1920, y: 0, w: 1920, h: 1080 }.holds(place.middle()) && !Rect { x: 0, y: 0, w: 1920, h: 1080 }.holds(place.middle()));
     }
 
     #[test]
@@ -2631,7 +2854,7 @@ mod tests {
             .unwrap();
         }
         let companies = db::companies(&conn).unwrap();
-        let shared: Shared = Rc::new(RefCell::new(State { conn, companies, vault: None, remembered: false, windows: vec![], lists: vec![], documents: vec![], parties: vec![], fetching: None, marks: vec![], wanted: None }));
+        let shared: Shared = Rc::new(RefCell::new(State { conn, companies, vault: None, remembered: false, fetch_due: false, login: None, placed: Default::default(), windows: vec![], lists: vec![], documents: vec![], parties: vec![], fetching: None, marks: vec![], wanted: None }));
         open_party(&shared, id, "A").unwrap();
         let w = shared.borrow().parties[0].1.clone_strong();
         let shown = || w.get_rows().iter().map(|r| [r.debit, r.credit, r.balance].map(String::from)).collect::<Vec<_>>();

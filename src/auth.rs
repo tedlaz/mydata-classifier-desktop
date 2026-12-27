@@ -55,15 +55,20 @@ impl Vault {
     }
 
     pub fn create(user: &str, password: &str) -> Result<(Vault, Record), String> {
-        let dek = Fernet::generate_key();
+        let vault = Vault::from_key(Fernet::generate_key()).ok_or("Fernet")?;
+        let rec = vault.wrap(user, password)?;
+        Ok((vault, rec))
+    }
+
+    /// Νέο όνομα ή κωδικός για το ίδιο κλειδί: όσα είναι κρυπτογραφημένα μένουν όπως είναι.
+    pub fn wrap(&self, user: &str, password: &str) -> Result<Record, String> {
         let mut salt = [0u8; 16];
         getrandom::fill(&mut salt).map_err(|e| e.to_string())?;
-        let rec = Record {
+        Ok(Record {
             user: user.into(),
             salt: salt.iter().map(|b| format!("{b:02x}")).collect(),
-            dek: kek(password, &salt)?.encrypt(dek.as_bytes()),
-        };
-        Ok((Vault::from_key(dek).ok_or("Fernet")?, rec))
+            dek: kek(password, &salt)?.encrypt(self.1.as_bytes()),
+        })
     }
 
     pub fn enc(&self, value: &str) -> String {

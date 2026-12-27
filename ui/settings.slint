@@ -50,6 +50,8 @@ component Line inherits Rectangle { height: 1px; background: Tone.line; }
 export component SettingsPage inherits ScrollView {
     in property <Settings> settings;
     in property <bool> has-company;
+    // Υπάρχουν κι άλλες εταιρείες: η μοναδική δεν διαγράφεται.
+    in property <bool> can-delete;
     in property <bool> no-database;
     in property <bool> default-database;
     in property <bool> remembered;
@@ -58,7 +60,7 @@ export component SettingsPage inherits ScrollView {
     in-out property <int> zoom;
     in-out property <bool> fetch-on-open;
     callback fetch-on-open-set(bool);
-    // 1 νέα εταιρεία, 2 επεξεργασία, 6 διαγραφή
+    // 1 νέα εταιρεία, 2 επεξεργασία, 6 διαγραφή, 10 αλλαγή κωδικού
     callback open-dialog(int);
     callback choose-database(bool);
     callback open-default();
@@ -126,9 +128,14 @@ export component SettingsPage inherits ScrollView {
                 note: "Μικραίνει το αρχείο. Τα δεδομένα δεν αλλάζουν.";
                 Button { text: "Συμπίεση βάσης"; enabled: !root.busy && !root.no-database; clicked => { root.vacuum(); } }
             }
+            Setting {
+                title: "Κωδικός πρόσβασης";
+                note: "Προστατεύει τα κλειδιά myDATA της βάσης. Κοινός με το mydata-classifier.";
+                Button { text: "Αλλαγή κωδικού…"; enabled: !root.busy && !root.no-database; clicked => { root.open-dialog(10); } }
+            }
             if root.remembered: Setting {
                 title: "Αποθηκευμένος κωδικός";
-                note: "Σε αυτόν τον υπολογιστή η ανάκτηση γίνεται χωρίς κωδικό.";
+                note: "Σε αυτόν τον υπολογιστή η εφαρμογή ανοίγει χωρίς κωδικό.";
                 Button { text: "Διαγραφή κωδικού"; enabled: !root.busy; clicked => { root.forget-password(); } }
             }
         }
@@ -138,7 +145,7 @@ export component SettingsPage inherits ScrollView {
             tone: 1;
             Setting {
                 title: "Λήψη στο άνοιγμα της εφαρμογής";
-                note: root.remembered ? "Φέρνει τα νέα παραστατικά όλων των εταιρειών που έχουν κάνει αρχική λήψη." : "Φέρνει τα νέα παραστατικά όλων των εταιρειών που έχουν κάνει αρχική λήψη. Ζητά τον κωδικό της βάσης, εκτός αν επιλέξεις «Να μη ζητείται ξανά».";
+                note: "Φέρνει τα νέα παραστατικά όλων των εταιρειών που έχουν κάνει αρχική λήψη.";
                 Switch { accessible-label: "Λήψη στο άνοιγμα της εφαρμογής"; checked <=> root.fetch-on-open; toggled => { root.fetch-on-open-set(self.checked); } }
             }
         }
@@ -153,7 +160,7 @@ export component SettingsPage inherits ScrollView {
             }
         }
 
-        if root.has-company: Section {
+        if root.has-company && root.can-delete: Section {
             title: "Οριστικές ενέργειες";
             tone: 8;
             Setting {

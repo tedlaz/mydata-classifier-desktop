@@ -8,8 +8,9 @@ import { Preview } from "preview.slint";
 import { FetchWindow } from "fetch.slint";
 import { Settings, SettingsPage } from "settings.slint";
 import { ArchiveCard, ArchiveRow, HistoryPage, MarkWindow } from "history.slint";
+import { LoginWindow } from "login.slint";
 import { Calendar, DateField, Day } from "date.slint";
-export { DocWindow, ListWindow, PartyWindow, FetchWindow, MarkWindow, Calendar, Col }
+export { DocWindow, ListWindow, PartyWindow, FetchWindow, MarkWindow, LoginWindow, Calendar, Col }
 
 export struct CompanyForm { name: string, vat: string, user-id: string, key: string, prod: bool, quarterly: bool }
 
@@ -117,7 +118,6 @@ export component AppWindow inherits Window {
     in-out property <bool> book-quarterly;
     in-out property <bool> book-unclassified;
     in property <int> book-unclassified-count;
-    in property <[Figure]> book-figures;
     in property <[Figure]> book-profit;
     in property <string> book-assets;
     in property <string> book-profit-note;
@@ -179,16 +179,15 @@ export component AppWindow inherits Window {
 
     // 0 = κλειστή, 1 = νέα εταιρεία, 2 = επεξεργασία, 3 = ξεκλείδωμα, 4 = πρώτος χρήστης, 6 = διαγραφή εταιρείας, 7 = κλείσιμο υπολοίπων
     in-out property <int> dialog;
-    property <bool> login-dialog: root.dialog == 3 || root.dialog == 4;
     in-out property <string> delete-confirm;
     in-out property <CompanyForm> form;
     in-out property <string> form-error;
     in-out property <string> login-user;
     in-out property <string> login-password;
-    in-out property <bool> login-remember;
+    in-out property <string> new-password;
+    in-out property <string> new-password-again;
     // Ο κωδικός της βάσης είναι αποθηκευμένος σε αυτόν τον υπολογιστή.
     in property <bool> remembered;
-    in-out property <int> after-login;
     in-out property <bool> no-database;
     in property <bool> default-database;
 
@@ -217,7 +216,7 @@ export component AppWindow inherits Window {
     callback open-dialog(int);
     callback save-company();
     callback delete-company();
-    callback login();
+    callback change-password();
     // νέα;
     callback choose-database(bool);
     callback open-default();
@@ -376,7 +375,6 @@ export component AppWindow inherits Window {
                 quarterly <=> root.book-quarterly;
                 unclassified <=> root.book-unclassified;
                 unclassified-count: root.book-unclassified-count;
-                figures: root.book-figures;
                 profit: root.book-profit;
                 assets: root.book-assets;
                 profit-note: root.book-profit-note;
@@ -458,6 +456,7 @@ export component AppWindow inherits Window {
                 vertical-stretch: 1;
                 settings: root.settings;
                 has-company: root.has-company;
+                can-delete: root.companies.length > 1;
                 no-database: root.no-database;
                 default-database: root.default-database;
                 remembered: root.remembered;
@@ -511,7 +510,7 @@ export component AppWindow inherits Window {
                 box := VerticalLayout {
                     padding: 20px;
                     spacing: 12px;
-                    Text { font-size: 18px; font-weight: 600; text: root.dialog == 1 ? "Νέα εταιρεία" : root.dialog == 2 ? "Επεξεργασία εταιρείας" : root.dialog == 3 ? "Ξεκλείδωμα κλειδιών" : root.dialog == 6 ? "Οριστική διαγραφή εταιρείας" : root.dialog == 7 ? "Κλείσιμο υπολοίπων" : "Χρήστης της βάσης"; }
+                    Text { font-size: 18px; font-weight: 600; text: root.dialog == 1 ? "Νέα εταιρεία" : root.dialog == 2 ? "Επεξεργασία εταιρείας" : root.dialog == 6 ? "Οριστική διαγραφή εταιρείας" : root.dialog == 7 ? "Κλείσιμο υπολοίπων" : "Αλλαγή κωδικού"; }
                     if root.dialog <= 2: FormRow {
                         label: "Επωνυμία";
                         LineEdit { text <=> root.form.name; accessible-label: "Επωνυμία"; init => { self.focus(); } }
@@ -524,20 +523,11 @@ export component AppWindow inherits Window {
                     }
                     if root.dialog <= 2: Switch { text: "Παραγωγικό περιβάλλον (κλειστό = δοκιμαστικό)"; checked <=> root.form.prod; }
                     if root.dialog <= 2: Switch { text: "Τριμηνιαίες δηλώσεις ΦΠΑ (κλειστό = μηνιαίες)"; checked <=> root.form.quarterly; }
-                    if root.login-dialog: Text {
-                        wrap: word-wrap;
-                        text: root.dialog == 3 ? "Τα κλειδιά myDATA της βάσης είναι κρυπτογραφημένα. Δώσε τον κωδικό με τον οποίο μπαίνεις στο mydata-classifier."
-                            : "Ο κωδικός κρυπτογραφεί τα κλειδιά myDATA. Με τα ίδια στοιχεία θα μπαίνεις και από το mydata-classifier. Αν τον ξεχάσεις, τα κλειδιά δεν ανακτώνται.";
-                    }
-                    if root.login-dialog: FormRow { label: "Όνομα χρήστη"; LineEdit { text <=> root.login-user; accessible-label: "Όνομα χρήστη"; init => { if (root.dialog == 4) { self.focus(); } } } }
-                    if root.login-dialog: FormRow { label: "Κωδικός"; LineEdit { text <=> root.login-password; input-type: password; accessible-label: "Κωδικός"; accepted => { root.login(); } init => { if (root.dialog == 3) { self.focus(); } } } }
-                    if root.login-dialog: Switch { text: "Να μη ζητείται ξανά σε αυτόν τον υπολογιστή"; checked <=> root.login-remember; }
-                    if root.login-dialog && root.login-remember: Text {
-                        wrap: word-wrap;
-                        font-size: 12px;
-                        opacity: 0.75;
-                        text: "Όποιος χρησιμοποιεί τον λογαριασμό σου σε αυτόν τον υπολογιστή θα μπορεί να κάνει ανάκτηση χωρίς κωδικό.";
-                    }
+                    if root.dialog == 10: Text { wrap: word-wrap; text: "Ο ίδιος κωδικός ισχύει και στο mydata-classifier. Αν τον ξεχάσεις, τα κλειδιά myDATA δεν ανακτώνται."; }
+                    if root.dialog == 10: FormRow { label: "Όνομα χρήστη"; LineEdit { text <=> root.login-user; accessible-label: "Όνομα χρήστη"; } }
+                    if root.dialog == 10: FormRow { label: "Τρέχων κωδικός"; LineEdit { text <=> root.login-password; input-type: password; accessible-label: "Τρέχων κωδικός"; accepted => { root.change-password(); } init => { self.focus(); } } }
+                    if root.dialog == 10: FormRow { label: "Νέος κωδικός (τουλάχιστον 3 χαρακτήρες)"; LineEdit { text <=> root.new-password; input-type: password; accessible-label: "Νέος κωδικός (τουλάχιστον 3 χαρακτήρες)"; accepted => { root.change-password(); } } }
+                    if root.dialog == 10: FormRow { label: "Επανάληψη νέου κωδικού"; LineEdit { text <=> root.new-password-again; input-type: password; accessible-label: "Επανάληψη νέου κωδικού"; accepted => { root.change-password(); } } }
                     if root.dialog == 6: Text { wrap: word-wrap; font-weight: 600; text: root.form.name + (root.form.vat == "" ? "" : " · " + root.form.vat) + (root.form.prod ? "" : " (δοκιμαστικό)"); }
                     if root.dialog == 6: Text {
                         wrap: word-wrap;
@@ -562,7 +552,7 @@ export component AppWindow inherits Window {
                         if root.dialog <= 2: FillButton { text: "Αποθήκευση"; enabled: !root.busy; clicked => { root.save-company(); } }
                         if root.dialog == 6: Button { text: "Οριστική διαγραφή"; enabled: !root.busy && root.delete-confirm != ""; clicked => { root.delete-company(); } }
                         if root.dialog == 7: FillButton { text: root.closing-count == 1 ? "Καταχώριση 1 κίνησης" : "Καταχώριση " + root.closing-count + " κινήσεων"; enabled: root.closing-count > 0; clicked => { root.close-parties(); } }
-                        if root.login-dialog: FillButton { text: root.dialog == 3 ? "Ξεκλείδωμα" : "Δημιουργία"; clicked => { root.login(); } }
+                        if root.dialog == 10: FillButton { text: "Αλλαγή κωδικού"; clicked => { root.change-password(); } }
                     }
                 }
             }

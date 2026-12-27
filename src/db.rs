@@ -263,13 +263,27 @@ pub fn auth_record(conn: &Connection) -> Result<Option<AuthRecord>> {
     })
 }
 
+fn save_auth(conn: &Connection, rec: &AuthRecord) -> Result<()> {
+    [("auth_user", &rec.user), ("auth_salt", &rec.salt), ("auth_dek", &rec.dek)].iter().try_for_each(|(key, value)| set_setting(conn, key, value))
+}
+
+/// Αλλαγή ονόματος ή κωδικού, με έλεγχο του τρέχοντος. Επιστρέφει το ξεκλείδωτο κλειδί, την παλιά εγγραφή και τη νέα.
+pub fn change_auth(conn: &mut Connection, old: &str, user: &str, new: &str) -> Result<(Vault, AuthRecord, AuthRecord)> {
+    // Η εγγραφή διαβάζεται και γράφεται μαζί: το mydata-classifier μπορεί να έχει ανοιχτή την ίδια βάση.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(sql)?;
+    let before = auth_record(&tx)?.ok_or("Η βάση δεν έχει χρήστη.")?;
+    let vault = Vault::unlock(&before, &before.user, old).map_err(|_| "Λάθος τρέχων κωδικός.")?;
+    let after = vault.wrap(user, new)?;
+    save_auth(&tx, &after)?;
+    tx.commit().map_err(sql)?;
+    Ok((vault, before, after))
+}
+
 /// Πρώτος χρήστης της βάσης: αποθήκευση και κρυπτογράφηση όσων κλειδιών είναι ακόμα σε απλό κείμενο.
 pub fn create_auth(conn: &mut Connection, user: &str, password: &str) -> Result<Vault> {
     let (vault, rec) = Vault::create(user, password)?;
     let tx = conn.transaction().map_err(sql)?;
-    for (key, value) in [("auth_user", &rec.user), ("auth_salt", &rec.salt), ("auth_dek", &rec.dek)] {
-        set_setting(&tx, key, value)?;
-    }
+    save_auth(&tx, &rec)?;
     for (table, column) in [
         ("companies", "aade_user_id"),
         ("companies", "aade_subscription_key"),
@@ -1053,6 +1067,13 @@ mod tests {
         let rec = auth_record(&conn).unwrap().unwrap();
         assert!(Vault::unlock(&rec, "me", "λάθος").is_err() && Vault::unlock(&rec, "άλλος", "pw").is_err());
         assert_eq!(Vault::unlock(&rec, "me", "pw").unwrap().dec(&stored).unwrap(), "μυστικό");
+        // Αλλαγή κωδικού: με λάθος τρέχοντα δεν αλλάζει τίποτα· μετά ανοίγει μόνο ο νέος, και τα κλειδιά διαβάζονται.
+        assert!(change_auth(&mut conn, "λάθος", "εγώ", "νέος").is_err());
+        assert_eq!(auth_record(&conn).unwrap().unwrap().salt, rec.salt);
+        change_auth(&mut conn, "pw", "εγώ", "νέος").unwrap();
+        let new = auth_record(&conn).unwrap().unwrap();
+        assert!(new.salt != rec.salt && Vault::unlock(&new, "εγώ", "pw").is_err() && Vault::unlock(&new, "me", "νέος").is_err());
+        assert_eq!(Vault::unlock(&new, "εγώ", "νέος").unwrap().dec(&stored).unwrap(), "μυστικό");
     }
 
     /// Τροφοδοτείται από το tests/codec.py: τα bytes του web για κάθε XML, και βάση χωρίς λεξικό στο MYDATA_DATA_DIR.
