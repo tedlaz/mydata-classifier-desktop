@@ -625,7 +625,7 @@ pub fn fetch(
     Ok(Fetched { span, transmitted: seen_sent, received: seen_received, income, expense, records: all, portal_failed })
 }
 
-fn agent(timeout: u64) -> ureq::Agent {
+pub fn agent(timeout: u64) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     // Πιστοποιητικά των Windows: δουλεύει και πίσω από antivirus/proxy που ελέγχει HTTPS.
     let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
@@ -685,25 +685,6 @@ impl Client {
             };
         }
     }
-}
-
-/// Επωνυμίες ελληνικών ΑΦΜ από το VIES (το myDATA δεν τις δίνει). Βοηθητικό: ό,τι αποτύχει απλώς λείπει.
-pub fn vies_names(vats: &[String]) -> Vec<(String, String)> {
-    let agent = agent(15);
-    let lookup = |vat: &String| -> Option<(String, String)> {
-        let url = format!("https://ec.europa.eu/taxation_customs/vies/rest-api/ms/EL/vat/{vat}");
-        let mut resp = agent.get(&url).header("Accept", "application/json").call().ok()?;
-        let json: serde_json::Value = resp.body_mut().read_json().ok()?;
-        let name = json["name"].as_str()?.trim();
-        (!name.is_empty() && name != "---").then(|| (vat.clone(), name.to_string()))
-    };
-    std::thread::scope(|s| {
-        let workers: Vec<_> = vats
-            .chunks(vats.len().div_ceil(8).max(1))
-            .map(|chunk| s.spawn(move || chunk.iter().filter_map(lookup).collect::<Vec<_>>()))
-            .collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
-    })
 }
 
 #[cfg(test)]

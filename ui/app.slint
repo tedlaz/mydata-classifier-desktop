@@ -129,6 +129,11 @@ export component AppWindow inherits Window {
     in property <[string]> party-years;
     in-out property <int> party-year;
     in-out property <string> party-search;
+    in-out property <int> customer-place;
+    in-out property <int> supplier-place;
+    in-out property <string> registry-user;
+    in-out property <string> registry-password;
+    callback save-registry();
     in property <[PartyRow]> party-rows;
     in property <PartyRow> party-total;
     in-out property <int> party-selected: -1;
@@ -198,6 +203,7 @@ export component AppWindow inherits Window {
     callback select(int);
     callback open-document(int);
     callback open-party(string);
+    callback rename-party(string);
     callback open-mark(string);
     callback lookup();
     callback settle-party(PartyRow);
@@ -423,6 +429,9 @@ export component AppWindow inherits Window {
                 years: root.party-years;
                 year <=> root.party-year;
                 search <=> root.party-search;
+                customer-place <=> root.customer-place;
+                show-place: root.width >= 960px;
+                supplier-place <=> root.supplier-place;
                 rows: root.party-rows;
                 total: root.party-total;
                 selected <=> root.party-selected;
@@ -431,6 +440,7 @@ export component AppWindow inherits Window {
                 changed => { root.reload(); }
                 opened(vat) => { root.open-party(vat); }
                 settle(row) => { root.settle-party(row); }
+                rename(vat) => { root.rename-party(vat); }
                 marked: root.party-marked;
                 open: root.party-open;
                 picked(i, toggle, range) => { root.pick-party(i, toggle, range); }
@@ -510,7 +520,7 @@ export component AppWindow inherits Window {
                 box := VerticalLayout {
                     padding: 20px;
                     spacing: 12px;
-                    Text { font-size: 18px; font-weight: 600; text: root.dialog == 1 ? "Νέα εταιρεία" : root.dialog == 2 ? "Επεξεργασία εταιρείας" : root.dialog == 6 ? "Οριστική διαγραφή εταιρείας" : root.dialog == 7 ? "Κλείσιμο υπολοίπων" : "Αλλαγή κωδικού"; }
+                    Text { font-size: 18px; font-weight: 600; text: root.dialog == 1 ? "Νέα εταιρεία" : root.dialog == 2 ? "Επεξεργασία εταιρείας" : root.dialog == 6 ? "Οριστική διαγραφή εταιρείας" : root.dialog == 7 ? "Κλείσιμο υπολοίπων" : root.dialog == 11 ? "Κωδικοί Μητρώου ΑΑΔΕ" : "Αλλαγή κωδικού"; }
                     if root.dialog <= 2: FormRow {
                         label: "Επωνυμία";
                         LineEdit { text <=> root.form.name; accessible-label: "Επωνυμία"; init => { self.focus(); } }
@@ -523,6 +533,9 @@ export component AppWindow inherits Window {
                     }
                     if root.dialog <= 2: Switch { text: "Παραγωγικό περιβάλλον (κλειστό = δοκιμαστικό)"; checked <=> root.form.prod; }
                     if root.dialog <= 2: Switch { text: "Τριμηνιαίες δηλώσεις ΦΠΑ (κλειστό = μηνιαίες)"; checked <=> root.form.quarterly; }
+                    if root.dialog == 11: Text { wrap: word-wrap; text: "Οι «ειδικοί κωδικοί» για web services από το myAADE (Μητρώο & Επικοινωνία). Δεν είναι οι κωδικοί TAXISnet ούτε τα κλειδιά myDATA. Με κενό όνομα χρήστη η αναζήτηση στο Μητρώο κλείνει."; }
+                    if root.dialog == 11: FormRow { label: "Όνομα χρήστη"; LineEdit { text <=> root.registry-user; accessible-label: "Όνομα χρήστη Μητρώου"; init => { self.focus(); } } }
+                    if root.dialog == 11: FormRow { label: "Κωδικός"; LineEdit { text <=> root.registry-password; input-type: password; accessible-label: "Κωδικός Μητρώου"; placeholder-text: "Κενό = μένει ο αποθηκευμένος"; accepted => { root.save-registry(); } } }
                     if root.dialog == 10: Text { wrap: word-wrap; text: "Ο ίδιος κωδικός ισχύει και στο mydata-classifier. Αν τον ξεχάσεις, τα κλειδιά myDATA δεν ανακτώνται."; }
                     if root.dialog == 10: FormRow { label: "Όνομα χρήστη"; LineEdit { text <=> root.login-user; accessible-label: "Όνομα χρήστη"; } }
                     if root.dialog == 10: FormRow { label: "Τρέχων κωδικός"; LineEdit { text <=> root.login-password; input-type: password; accessible-label: "Τρέχων κωδικός"; accepted => { root.change-password(); } init => { self.focus(); } } }
@@ -552,6 +565,7 @@ export component AppWindow inherits Window {
                         if root.dialog <= 2: FillButton { text: "Αποθήκευση"; enabled: !root.busy; clicked => { root.save-company(); } }
                         if root.dialog == 6: Button { text: "Οριστική διαγραφή"; enabled: !root.busy && root.delete-confirm != ""; clicked => { root.delete-company(); } }
                         if root.dialog == 7: FillButton { text: root.closing-count == 1 ? "Καταχώριση 1 κίνησης" : "Καταχώριση " + root.closing-count + " κινήσεων"; enabled: root.closing-count > 0; clicked => { root.close-parties(); } }
+                        if root.dialog == 11: FillButton { text: "Αποθήκευση"; clicked => { root.save-registry(); } }
                         if root.dialog == 10: FillButton { text: "Αλλαγή κωδικού"; clicked => { root.change-password(); } }
                     }
                 }

@@ -58,12 +58,15 @@ pub fn exists(conn: &Connection) -> Result<bool> {
         .map_err(sql)
 }
 
-/// Ενός συναλλασσομένου, ή όλων.
+/// Ενός συναλλασσομένου, ή όλων. Κενό ΑΦΜ και 000000000 είναι το ίδιο: κενό.
 pub fn payments(conn: &Connection, company: i64, vat: Option<&str>) -> Result<Vec<Payment>> {
     if !exists(conn)? {
         return Ok(vec![]);
     }
-    conn.prepare("SELECT id, vat, pay_date, type = 'in', method, amount, mark, reference, notes FROM payments WHERE company_id = ? AND vat = COALESCE(?, vat)")
+    conn.prepare(
+        "SELECT id, CASE WHEN trim(vat, '0') = '' THEN '' ELSE vat END AS party, pay_date, type = 'in', method, amount, mark, reference, notes \
+         FROM payments WHERE company_id = ? AND party = COALESCE(?, party)",
+    )
         .and_then(|mut s| {
             s.query_map(params![company, vat], |r| {
                 Ok(Payment {
@@ -235,7 +238,7 @@ fn entries(rows: Vec<(BookRow, bool, Vec<(String, f64)>)>, chosen: &mut HashMap<
 /// Οι καρτέλες ανά ΑΦΜ: ενός συναλλασσομένου, ή όλων. `books`: τα έσοδα και τα έξοδα (party_rows).
 fn cards(conn: &Connection, company: i64, vat: Option<&str>, books: &[Vec<BookRow>; 2]) -> Result<HashMap<String, Vec<Entry>>> {
     let mut declared: HashMap<String, Vec<(String, f64)>> = conn
-        .prepare("SELECT mark, COALESCE(unz(raw_xml), '') FROM documents WHERE company_id = ?1 AND (?2 IS NULL OR COALESCE(counterparty_vat, '') = ?2)")
+        .prepare("SELECT mark, COALESCE(unz(raw_xml), '') FROM documents WHERE company_id = ?1 AND (?2 IS NULL OR trim(COALESCE(counterparty_vat, ''), '0') = trim(?2, '0'))")
         .and_then(|mut s| s.query_map(params![company, vat], |r| Ok((r.get(0)?, document::payments(&r.get::<_, String>(1)?))))?.collect())
         .map_err(sql)?;
     let mut groups: HashMap<String, (Vec<_>, Vec<_>)> = HashMap::new();
@@ -348,6 +351,22 @@ mod tests {
 
     fn pay(id: i64, date: &str, incoming: bool, amount: f64, mark: Option<&str>) -> Payment {
         Payment { id, vat: "A".into(), date: day(date), incoming, method: "1".into(), amount, mark: mark.map(Into::into), ..Default::default() }
+    }
+
+    #[test]
+    fn retail_is_one_party() {
+        let conn = db::memory();
+        let company = db::save_company(&conn, &db::Company { name: "Δ".into(), ..Default::default() }).unwrap();
+        for (mark, vat) in [("1", ""), ("2", "000000000")] {
+            let xml = "<i><paymentMethodDetails><type>5</type><amount>10</amount></paymentMethodDetails></i>";
+            conn.execute("INSERT INTO documents (company_id, mark, kind, counterparty_vat, raw_xml) VALUES (?, ?, 'income', ?, z(?))", params![company, mark, vat, xml]).unwrap();
+            save(&conn, company, &Payment { vat: vat.into(), mark: None, ..pay(0, "2026-01-02", true, 4.0, None) }).unwrap();
+        }
+        let row = |mark: &str| BookRow { vat_no: "".into(), ..doc(mark, "2026-01-01", 10.0) };
+        let books = [vec![row("1"), row("2")], vec![]];
+        assert_eq!(load(&conn, company, "", &books).unwrap().last().unwrap().balance, 1200);
+        let [customers, suppliers] = balances(&conn, company, &books, None).unwrap();
+        assert_eq!((customers.len(), customers[0].due, suppliers.len()), (1, 1200, 0));
     }
 
     #[test]

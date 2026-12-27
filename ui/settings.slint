@@ -1,7 +1,7 @@
 import { Button, ComboBox, Palette, ScrollView, Switch } from "std-widgets.slint";
 import { Card, Chip, Tone, Value } from "common.slint";
 
-export struct Settings { company: string, vat: string, prod: bool, quarterly: bool, database: string }
+export struct Settings { company: string, vat: string, prod: bool, quarterly: bool, database: string, registry: bool }
 
 // Ενότητα με δικό της χρώμα.
 component Section inherits Card {
@@ -60,7 +60,7 @@ export component SettingsPage inherits ScrollView {
     in-out property <int> zoom;
     in-out property <bool> fetch-on-open;
     callback fetch-on-open-set(bool);
-    // 1 νέα εταιρεία, 2 επεξεργασία, 6 διαγραφή, 10 αλλαγή κωδικού
+    // 1 νέα εταιρεία, 2 επεξεργασία, 6 διαγραφή, 10 αλλαγή κωδικού, 11 κωδικοί Μητρώου ΑΑΔΕ
     callback open-dialog(int);
     callback choose-database(bool);
     callback open-default();
@@ -99,6 +99,11 @@ export component SettingsPage inherits ScrollView {
                 note: "Επωνυμία, ΑΦΜ, κλειδιά, περιβάλλον και περίοδος ΦΠΑ.";
                 Button { text: "Επεξεργασία…"; enabled: root.has-company; clicked => { root.open-dialog(2); } }
                 Button { text: "Νέα εταιρεία…"; enabled: !root.no-database; clicked => { root.open-dialog(1); } }
+            }
+            if root.has-company: Setting {
+                title: root.settings.registry ? "Μητρώο ΑΑΔΕ: ενεργό" : "Μητρώο ΑΑΔΕ";
+                note: "Προαιρετικοί κωδικοί, για επωνυμίες ελληνικών ΑΦΜ που δεν υπάρχουν στο VIES.";
+                Button { text: "Κωδικοί…"; clicked => { root.open-dialog(11); } }
             }
         }
 

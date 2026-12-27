@@ -1,6 +1,7 @@
 //! Η βάση του mydata-classifier (ίδιο αρχείο, ίδιο σχήμα). Μεταφορά των κανόνων του db.py: η ανάκτηση δεν χαμηλώνει
 //! κατάσταση, δεν αγγίζει τοπικούς χαρακτηρισμούς, και ό,τι φεύγει από τα βιβλία περνά στον κουβά (mydata_archive).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,6 +17,7 @@ use crate::ledger;
 use crate::mydata::{self, Doc, Fetched, Kind, Record, Span};
 use crate::reports::{self, ReportDoc};
 use crate::retrieve::Job;
+use crate::vat::{self, Place};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -34,6 +36,8 @@ pub struct Company {
     pub prod: bool,
     /// Τριμηνιαίες δηλώσεις ΦΠΑ (αλλιώς μηνιαίες).
     pub quarterly: bool,
+    /// Ειδικοί κωδικοί του Μητρώου ΑΑΔΕ (όνομα, κωδικός), όπως είναι στη βάση.
+    pub registry: (String, String),
 }
 
 #[derive(Clone, Debug)]
@@ -77,7 +81,8 @@ pub fn default_path() -> PathBuf {
 /// Στήλες που διαβάζουμε ή γράφουμε. Παλαιότερη βάση χωρίς αυτές την αναβαθμίζει μόνο το mydata-classifier.
 fn check_schema(conn: &Connection) -> Result<()> {
     for q in [
-        "SELECT id, company_name, aade_user_id, aade_subscription_key, aade_vat_number, mydata_env, vat_period, entity_type, birth_year FROM companies",
+        "SELECT id, company_name, aade_user_id, aade_subscription_key, aade_vat_number, mydata_env, vat_period, entity_type, birth_year, \
+         gsis_username, gsis_password FROM companies",
         "SELECT id, company_id, kind, mark, issue_date, counterparty_vat, invoice_type, series, aa, total_net, total_vat, total_gross, \
          is_self_issued, status, classification_mark, lines_json, cls_json, updated_at, total_withheld, total_other_taxes, \
          total_stamp_duty, total_fees, total_deductions, taxes_json, raw_xml, cls_xml, uid, local_action, vat_cash, late_since FROM documents",
@@ -309,12 +314,18 @@ pub fn create_auth(conn: &mut Connection, user: &str, password: &str) -> Result<
 pub fn companies(conn: &Connection) -> Result<Vec<Company>> {
     conn.prepare(
         "SELECT id, company_name, COALESCE(aade_vat_number, ''), COALESCE(aade_user_id, ''), COALESCE(aade_subscription_key, ''), \
-         COALESCE(mydata_env, 'prod') = 'prod', COALESCE(vat_period, 'm') = 'q' FROM companies ORDER BY company_name, id",
+         COALESCE(mydata_env, 'prod') = 'prod', COALESCE(vat_period, 'm') = 'q', \
+         COALESCE(gsis_username, ''), COALESCE(gsis_password, '') FROM companies ORDER BY company_name, id",
     )
     .and_then(|mut s| {
-        s.query_map([], |r| Ok(Company { id: r.get(0)?, name: r.get(1)?, vat: r.get(2)?, user_id: r.get(3)?, key: r.get(4)?, prod: r.get(5)?, quarterly: r.get(6)? }))?.collect()
+        s.query_map([], |r| Ok(Company { id: r.get(0)?, name: r.get(1)?, vat: r.get(2)?, user_id: r.get(3)?, key: r.get(4)?, prod: r.get(5)?, quarterly: r.get(6)?, registry: (r.get(7)?, r.get(8)?) }))?.collect()
     })
     .map_err(sql)
+}
+
+/// Ειδικοί κωδικοί του Μητρώου ΑΑΔΕ, ήδη κρυπτογραφημένοι.
+pub fn save_registry(conn: &Connection, company: i64, (user, password): &(String, String)) -> Result<()> {
+    conn.execute("UPDATE companies SET gsis_username = ?, gsis_password = ? WHERE id = ?", params![user, password, company]).map(|_| ()).map_err(sql)
 }
 
 /// Νέα (id 0) ή υπάρχουσα εταιρεία· επιστρέφει το id. Άδειες, λογιστής κ.λπ. μένουν όπως τα έχει το mydata-classifier.
@@ -761,12 +772,24 @@ fn store_books(tx: &Transaction, company: i64, f: &Fetched, now: &str) -> Result
     Ok(())
 }
 
+/// Επωνυμία από παραστατικό ή το VIES: μόνο όπου δεν υπάρχει, για να μη χαθεί όποια άλλαξε ο χρήστης.
 fn save_name(conn: &Connection, vat: &str, name: &str) -> Result<()> {
     if vat.is_empty() || name.is_empty() {
         return Ok(());
     }
-    conn.prepare_cached("INSERT INTO suppliers (vat, name) VALUES (?, ?) ON CONFLICT(vat) DO UPDATE SET name = excluded.name")
+    conn.prepare_cached("INSERT INTO suppliers (vat, name) VALUES (?, ?) ON CONFLICT(vat) DO UPDATE SET name = excluded.name WHERE COALESCE(suppliers.name, '') = ''")
         .and_then(|mut s| s.execute([vat, name]))
+        .map(|_| ())
+        .map_err(sql)
+}
+
+/// Η επωνυμία που έγραψε ο χρήστης, για όλες τις εταιρείες της βάσης (όπως το /suppliers/rename του mydata-classifier).
+pub fn rename_party(conn: &Connection, vat: &str, name: &str) -> Result<()> {
+    let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+    if name.is_empty() {
+        return Err("Γράψε την επωνυμία.".into());
+    }
+    conn.execute("INSERT INTO suppliers (vat, name) VALUES (?, ?) ON CONFLICT(vat) DO UPDATE SET name = excluded.name", [vat, &name])
         .map(|_| ())
         .map_err(sql)
 }
@@ -779,15 +802,15 @@ pub fn save_names(conn: &mut Connection, names: &[(String, String)]) -> Result<(
     tx.commit().map_err(sql)
 }
 
-/// Ελληνικά ΑΦΜ του βιβλίου χωρίς επωνυμία (000000000 = ιδιώτης).
-pub fn nameless(conn: &Connection, company: &Company) -> Result<Vec<String>> {
-    conn.prepare(
-        "SELECT DISTINCT counterparty_vat FROM documents WHERE company_id = ? AND counterparty_vat NOT IN (?, '000000000') \
-         AND counterparty_vat GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]' \
-         AND counterparty_vat NOT IN (SELECT vat FROM suppliers WHERE COALESCE(name, '') <> '')",
-    )
-    .and_then(|mut s| s.query_map(params![company.id, company.vat], |r| r.get(0))?.collect())
-    .map_err(sql)
+/// Συναλλασσόμενοι εσωτερικού και ενδοκοινοτικοί χωρίς επωνυμία: όσους μπορεί να ξέρει το VIES ή η ΑΑΔΕ.
+pub fn nameless(conn: &Connection, company: &Company) -> Result<Vec<(String, Place)>> {
+    let named: HashSet<String> = conn
+        .prepare("SELECT vat FROM suppliers WHERE COALESCE(name, '') <> ''")
+        .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+        .map_err(sql)?;
+    let mut all = vat::places(conn, company.id)?;
+    all.retain(|vat, place| place.searchable() && *vat != company.vat && !named.contains(vat));
+    Ok(all.into_iter().collect())
 }
 
 pub fn book(conn: &Connection, company: &Company, kind: Kind, from: NaiveDate, to: NaiveDate) -> Result<Vec<BookRow>> {
@@ -921,6 +944,19 @@ mod tests {
 
     fn day(s: &str) -> NaiveDate {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn renamed_party_survives_downloads() {
+        let conn = memory();
+        save_name(&conn, "501", "ACME LTD").unwrap();
+        assert_eq!(party_name(&conn, "501"), "ACME LTD");
+        rename_party(&conn, "501", "  Acme   (Κύπρος) ").unwrap();
+        save_name(&conn, "501", "ACME LTD").unwrap();
+        assert_eq!(party_name(&conn, "501"), "Acme (Κύπρος)");
+        assert!(rename_party(&conn, "501", "  ").is_err());
+        rename_party(&conn, "502", "Νέος").unwrap(); // δεν είχε καθόλου επωνυμία
+        assert_eq!(party_name(&conn, "502"), "Νέος");
     }
 
     fn fetched(body: &str) -> Fetched {

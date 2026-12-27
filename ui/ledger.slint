@@ -168,6 +168,18 @@ export component PartyWindow inherits Window {
     in-out property <bool> form-open;
     in-out property <string> form-error;
     property <bool> sure;
+    in property <bool> can-rename;
+    in-out property <bool> rename-open;
+    in-out property <string> rename-error;
+    callback save-name(string);
+    in property <string> place;
+    in property <int> place-tone;
+    // VIES, και Μητρώο ΑΑΔΕ για εσωτερικού.
+    in property <bool> can-search;
+    in-out property <bool> searching;
+    in-out property <string> new-name;
+    callback search-name();
+    public function rename() { root.new-name = root.name; root.rename-error = ""; root.rename-open = root.can-rename; }
 
     callback changed();
     callback picked <=> table.picked;
@@ -205,8 +217,13 @@ export component PartyWindow inherits Window {
                     Value { width: 100px; text: root.vat; font-weight: 700; vertical-alignment: center; accessible-label: "ΑΦΜ"; }
                     if root.customer: Chip { text: "Πελάτης"; tone: 1; }
                     if root.supplier: Chip { text: "Προμηθευτής"; tone: 2; }
+                    if root.can-rename: Chip { text: root.place; tone: root.place-tone; }
                     Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: root.address; opacity: 0.8; vertical-alignment: center; overflow: elide; }
                 }
+            }
+            if root.can-rename: VerticalLayout {
+                alignment: center;
+                Button { text: "Αλλαγή επωνυμίας…"; clicked => { root.rename(); } }
             }
             VerticalLayout {
                 alignment: center;
@@ -244,6 +261,40 @@ export component PartyWindow inherits Window {
             opened => { if (root.selected-kind == 1) { root.open-document(); } else if (root.selected-kind == 2) { root.edit(0); } }
         }
         if root.status != "": Text { text: root.status; color: root.failed ? Tone.ink(8) : Palette.foreground; wrap: word-wrap; }
+    }
+
+    if root.rename-open: Rectangle {
+        background: #00000080;
+        TouchArea { }
+        FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.rename-open = false; return accept; }
+                reject
+            }
+            Rectangle {
+                width: 560px;
+                height: name-box.preferred-height;
+                background: Palette.background;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Tone.line;
+                name-box := VerticalLayout {
+                    padding: 20px;
+                    spacing: 10px;
+                    Text { font-size: 18px; font-weight: 600; text: "Επωνυμία για το ΑΦΜ " + root.vat; }
+                    LineEdit { text <=> root.new-name; accessible-label: "Επωνυμία"; init => { self.focus(); self.select-all(); } accepted => { root.save-name(self.text); } }
+                    Text { wrap: word-wrap; opacity: 0.7; text: "Ισχύει για όλες τις εταιρείες της βάσης."; }
+                    if root.rename-error != "": Text { wrap: word-wrap; text: root.rename-error; color: Tone.ink(8); }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.can-search: Button { text: root.searching ? "Αναζήτηση…" : "Αναζήτηση με το ΑΦΜ"; enabled: !root.searching; clicked => { root.search-name(); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { text: "Άκυρο"; clicked => { root.rename-open = false; } }
+                        FillButton { text: "Αποθήκευση"; clicked => { root.save-name(root.new-name); } }
+                    }
+                }
+            }
+        }
     }
 
     if root.form-open: Rectangle {
@@ -295,6 +346,9 @@ export struct PartyRow {
     // Σημερινό υπόλοιπο χωρίς πρόσημο. due-side: 1 είσπραξη, 2 πληρωμή, 0 εξοφλημένο.
     due: string, due-side: int,
     marked: bool,
+    can-rename: bool,
+    // Λιανικής, εσωτερικού, ενδοκοινοτικός, εξωτερικού.
+    place: string, place-tone: int,
 }
 
 component SortHead inherits Rectangle {
@@ -314,9 +368,13 @@ component SortHead inherits Rectangle {
 export component PartiesPage inherits VerticalLayout {
     in property <bool> customers;
     in property <bool> narrow;
+    in property <bool> show-place;
     in property <[string]> years;
     in-out property <int> year;
     in-out property <string> search;
+    // Θέση στο φίλτρο, χωριστά για πελάτες και προμηθευτές· 0 όλοι.
+    in-out property <int> customer-place;
+    in-out property <int> supplier-place;
     in property <[PartyRow]> rows;
     in property <PartyRow> total;
     in-out property <int> selected: -1;
@@ -332,6 +390,7 @@ export component PartiesPage inherits VerticalLayout {
     callback pick-all();
     callback close-all();
     callback settle(PartyRow);
+    callback rename(string);
 
     property <PartyRow> current: root.rows[root.selected];
     property <length> money: root.narrow ? 90px : 115px;
@@ -340,7 +399,7 @@ export component PartiesPage inherits VerticalLayout {
     property <length> count: root.narrow ? 60px : 100px;
 
     function sort(column: int) {
-        root.descending = root.sort-column == column ? !root.descending : column >= 2;
+        root.descending = root.sort-column == column ? !root.descending : column >= 2 && column != 7;
         root.sort-column = column;
         root.changed();
     }
@@ -362,7 +421,9 @@ export component PartiesPage inherits VerticalLayout {
     HorizontalLayout {
         spacing: 8px;
         LineEdit { horizontal-stretch: 1; accessible-label: "Αναζήτηση"; placeholder-text: "Αναζήτηση: επωνυμία, ΑΦΜ"; text <=> root.search; edited => { root.changed(); } }
-        ComboBox { width: 150px; accessible-label: "Έτος"; model: root.years; current-index <=> root.year; selected => { root.changed(); } }
+        if root.customers: ComboBox { width: 160px; accessible-label: "Είδος πελάτη"; model: ["Όλα τα είδη", "Λιανικής", "Εσωτερικού", "Ενδοκοινοτικοί", "Εξωτερικού"]; current-index <=> root.customer-place; selected => { root.changed(); } }
+        if !root.customers: ComboBox { width: 160px; accessible-label: "Είδος προμηθευτή"; model: ["Όλα τα είδη", "Εσωτερικού", "Ενδοκοινοτικοί", "Εξωτερικού"]; current-index <=> root.supplier-place; selected => { root.changed(); } }
+        ComboBox { width: root.narrow ? 120px : 150px; accessible-label: "Έτος"; model: root.years; current-index <=> root.year; selected => { root.changed(); } }
         if root.marked > 1: Button { text: "Κλείσιμο υπολοίπων (" + root.open + ")…"; enabled: root.open > 0; clicked => { root.close-all(); } }
         if root.marked <= 1: Button { text: "Άνοιγμα καρτέλας"; enabled: root.selected >= 0; clicked => { root.opened(root.rows[root.selected].vat); } }
     }
@@ -379,6 +440,7 @@ export component PartiesPage inherits VerticalLayout {
                 spacing: root.gap;
                 SortHead { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; title: root.customers ? "Πελάτης" : "Προμηθευτής"; active: root.sort-column == 0; descending: root.descending; clicked => { root.sort(0); } }
                 SortHead { width: root.vat; title: "ΑΦΜ"; active: root.sort-column == 1; descending: root.descending; clicked => { root.sort(1); } }
+                if root.show-place: SortHead { width: 110px; title: "Είδος"; active: root.sort-column == 7; descending: root.descending; clicked => { root.sort(7); } }
                 SortHead { width: root.count; right: true; title: root.narrow ? "Παρ/κά" : "Παραστατικά"; active: root.sort-column == 2; descending: root.descending; clicked => { root.sort(2); } }
                 if root.year > 0: SortHead { width: root.money; right: true; title: root.narrow ? "Μεταφορά" : "Από μεταφορά"; active: root.sort-column == 3; descending: root.descending; clicked => { root.sort(3); } }
                 SortHead { width: root.money; right: true; title: "Χρέωση"; active: root.sort-column == 4; descending: root.descending; clicked => { root.sort(4); } }
@@ -415,6 +477,7 @@ export component PartiesPage inherits VerticalLayout {
                             activated => { root.settle(root.current); }
                         }
                         if root.marked <= 1: MenuItem { title: "Άνοιγμα καρτέλας"; activated => { root.opened(root.current.vat); } }
+                        if root.marked <= 1: MenuItem { title: "Αλλαγή επωνυμίας…"; enabled: root.current.can-rename; activated => { root.rename(root.current.vat); } }
                     }
                 }
                 view := ListView {
@@ -455,6 +518,7 @@ export component PartiesPage inherits VerticalLayout {
                                 if row.both && !root.narrow && !chosen: VerticalLayout { alignment: center; Chip { text: root.customers ? "και προμηθευτής" : "και πελάτης"; tone: root.customers ? 2 : 1; } }
                             }
                             Cell { width: root.vat; text: row.vat; color: ink; }
+                            if root.show-place: Cell { width: 110px; text: row.place; color: chosen || row.place-tone == 0 ? ink : Tone.ink(row.place-tone); }
                             Cell { width: root.count; right: true; text: row.documents; color: ink; }
                             if root.year > 0: Cell { width: root.money; right: true; text: row.before; color: ink; }
                             Cell { width: root.money; right: true; text: row.debit; color: ink; }
@@ -478,6 +542,6 @@ export component PartiesPage inherits VerticalLayout {
                 Cell { width: root.money; right: true; text: root.total.balance; font-weight: 700; color: root.total.side == 0 ? Palette.foreground : Tone.ink(root.total.side); }
             }
         }
-        if root.rows.length == 0: Text { text: root.search != "" ? "Κανένας δεν ταιριάζει στην αναζήτηση." : root.customers ? "Δεν υπάρχουν πελάτες." : "Δεν υπάρχουν προμηθευτές."; opacity: 0.7; }
+        if root.rows.length == 0: Text { text: root.search != "" || (root.customers ? root.customer-place : root.supplier-place) > 0 ? "Κανένας δεν ταιριάζει στην αναζήτηση." : root.customers ? "Δεν υπάρχουν πελάτες." : "Δεν υπάρχουν προμηθευτές."; opacity: 0.7; }
     }
 }

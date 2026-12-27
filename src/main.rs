@@ -14,6 +14,7 @@ mod names;
 mod pdf;
 mod reports;
 mod retrieve;
+mod vat;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ use reports::{Amounts, ReportDoc};
 use retrieve::Job;
 use rusqlite::Connection;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
+use vat::none as no_vat;
 
 slint::include_modules!();
 
@@ -38,6 +40,7 @@ const EDIT: i32 = 2;
 const CLOSING: i32 = 7;
 const DELETE: i32 = 6;
 const PASSWORD: i32 = 10;
+const REGISTRY: i32 = 11;
 const NO_XML: &str = "Δεν υπάρχει αποθηκευμένο XML (τοπική εγγραφή του mydata-classifier).";
 const BAD_DATES: &str = "Δώσε έγκυρες ημερομηνίες (ηη/μμ/εεεε), με το «Από» πριν από το «Έως».";
 
@@ -303,6 +306,7 @@ fn reload(ui: &AppWindow, state: &State, view: &mut View) -> Result<(), String> 
                 vat: company.vat.into(),
                 prod: company.prod,
                 quarterly: company.quarterly,
+                registry: !company.registry.0.is_empty() && !company.registry.1.is_empty(),
                 database: path.display().to_string().into(),
             });
             Ok(())
@@ -961,6 +965,7 @@ fn lookup(ui: &AppWindow, state: &mut State) -> Result<(), String> {
 fn party_rows(conn: &Connection, company: &Company, vat: Option<&str>) -> Result<[Vec<BookRow>; 2], String> {
     let rows = |kind| -> Result<Vec<BookRow>, String> {
         let mut rows = signed(db::book(conn, company, kind, NaiveDate::default(), Local::now().date_naive() + Months::new(1200))?);
+        rows.iter_mut().filter(|r| no_vat(&r.vat_no)).for_each(|r| r.vat_no.clear()); // λιανική με ΑΦΜ 000000000 ή χωρίς: ένας
         rows.retain(|r| vat.is_none_or(|v| r.vat_no == v));
         Ok(rows)
     };
@@ -969,10 +974,6 @@ fn party_rows(conn: &Connection, company: &Company, vat: Option<&str>) -> Result
 
 const NO_VAT: &str = "Χωρίς ΑΦΜ (π.χ. λιανική)";
 
-/// Κενό ή 000000000.
-fn no_vat(vat: &str) -> bool {
-    vat.trim_matches('0').is_empty()
-}
 
 /// Πελάτες ή προμηθευτές, μία γραμμή ο καθένας. Η επιλογή μένει στον ίδιο.
 fn reload_balances(ui: &AppWindow, state: &State, view: &mut View, company: &Company) -> Result<(), String> {
@@ -980,14 +981,25 @@ fn reload_balances(ui: &AppWindow, state: &State, view: &mut View, company: &Com
     let year = usize::try_from(ui.get_party_year() - 1).ok().and_then(|i| view.years.get(i)).copied();
     let [customers, suppliers] = ledger::balances(&state.conn, company.id, &books, year)?;
     let names: std::collections::HashMap<&str, &str> = books.iter().flatten().map(|r| (r.vat_no.as_str(), r.party.as_str())).collect();
+    let customers_page = ui.get_page() == 5;
+    let places = vat::places(&state.conn, company.id)?;
+    let place = |vat: &str| match vat::of(&places, vat) {
+        vat::Place::Retail if !customers_page => vat::Place::Domestic, // λιανικής είναι μόνο πελάτες
+        place => place,
+    };
     let name = |vat: &str| match names.get(vat) {
-        _ if no_vat(vat) => NO_VAT.to_string(),
+        _ if no_vat(vat) => if customers_page { "Πελάτες λιανικής" } else { "Χωρίς ΑΦΜ" }.to_string(),
         Some(name) => name.to_string(),
         None => db::party_name(&state.conn, vat), // μόνο πληρωμές, κανένα παραστατικό
     };
     let words: Vec<String> = fold(&ui.get_party_search()).split_whitespace().map(String::from).collect();
-    let mut rows: Vec<(String, ledger::Balance)> = if ui.get_page() == 5 { customers } else { suppliers }.into_iter().map(|b| (name(&b.vat), b)).collect();
+    let mut rows: Vec<(String, ledger::Balance)> = if customers_page { customers } else { suppliers }.into_iter().map(|b| (name(&b.vat), b)).collect();
+    // Θέση στο φίλτρο: 0 όλοι. Οι προμηθευτές δεν έχουν «λιανικής».
+    let wanted = if customers_page { ui.get_customer_place() } else { ui.get_supplier_place() + i32::from(ui.get_supplier_place() > 0) };
     rows.retain(|(name, b)| {
+        if wanted > 0 && place(&b.vat).code() != wanted {
+            return false;
+        }
         let hay = fold(&format!("{name} {}", b.vat));
         words.iter().all(|w| hay.contains(w))
     });
@@ -1000,6 +1012,7 @@ fn reload_balances(ui: &AppWindow, state: &State, view: &mut View, company: &Com
             4 => a.debit.cmp(&b.debit),
             5 => a.credit.cmp(&b.credit),
             6 => a.balance().cmp(&b.balance()),
+            7 => place(&a.vat).cmp(&place(&b.vat)),
             _ => std::cmp::Ordering::Equal,
         };
         let names = || fold(a_name).cmp(&fold(b_name)).then_with(|| a.vat.cmp(&b.vat));
@@ -1026,6 +1039,9 @@ fn reload_balances(ui: &AppWindow, state: &State, view: &mut View, company: &Com
         due: cents(b.due.abs()),
         due_side: side(b.due),
         marked: false,
+        can_rename: !no_vat(&b.vat),
+        place: place(&b.vat).label().into(),
+        place_tone: place_tone(&place(&b.vat)),
     };
     let kept = usize::try_from(ui.get_party_selected()).ok().and_then(|i| view.parties.get(i)).cloned();
     // Από το view: μετά από αλλαγή εταιρείας είναι κενό, και η παλιά επιλογή δεν μεταφέρεται.
@@ -1038,6 +1054,17 @@ fn reload_balances(ui: &AppWindow, state: &State, view: &mut View, company: &Com
     ui.set_party_selected(selected.map_or(-1, |i| i as i32));
     mark_parties(ui, &view.parties.iter().map(|v| selected.is_some() && marked.contains(v)).collect::<Vec<_>>());
     Ok(())
+}
+
+fn place_tone(place: &vat::Place) -> i32 {
+    match place { vat::Place::Retail => 9, vat::Place::Domestic => 0, vat::Place::Eu(_) => 3, vat::Place::Abroad(_) => 6 }
+}
+
+/// Οι ειδικοί κωδικοί του Μητρώου ΑΑΔΕ, αν έχει η εταιρεία.
+fn registry_codes(vault: Option<&Vault>, company: &Company) -> Result<Option<vat::Codes>, String> {
+    let Some(vault) = vault else { return Ok(None) };
+    let codes = (vault.dec(&company.registry.0)?, vault.dec(&company.registry.1)?);
+    Ok((!codes.0.is_empty() && !codes.1.is_empty()).then_some(codes))
 }
 
 /// Η νέα επιλογή μετά από κλικ στη γραμμή `i`: μόνη της, με Ctrl προσθήκη ή αφαίρεση, με Shift όλες από την `anchor`.
@@ -1162,6 +1189,7 @@ fn ledger_year(all: &[ledger::Entry], year: Option<i32>) -> (Option<i64>, Vec<le
 
 /// Καρτέλα συναλλασσομένου.
 fn open_party(shared: &Shared, company: i64, vat: &str) -> Result<(), String> {
+    let vat = if no_vat(vat) { "" } else { vat };
     let w = {
         let state = &mut *shared.borrow_mut();
         state.forget_closed();
@@ -1173,7 +1201,11 @@ fn open_party(shared: &Shared, company: i64, vat: &str) -> Result<(), String> {
         let mut rows = party_rows(&state.conn, owner, Some(vat))?.concat();
         let w = PartyWindow::new().map_err(|e| e.to_string())?;
         wire_calendar(w.global());
-        w.set_name(if no_vat(vat) { NO_VAT.into() } else { db::party_name(&state.conn, vat).into() });
+        w.set_can_rename(!no_vat(vat));
+        let place = vat::of(&vat::places(&state.conn, company)?, vat);
+        w.set_can_search(place.searchable());
+        w.set_place(place.label().into());
+        w.set_place_tone(place_tone(&place));
         w.set_vat(vat.into());
         w.set_company(owner.name.as_str().into());
         w.set_methods(method_choices());
@@ -1209,6 +1241,7 @@ fn open_party(shared: &Shared, company: i64, vat: &str) -> Result<(), String> {
             let owner = st.companies.iter().find(|c| c.id == company).ok_or("Η εταιρεία δεν υπάρχει πια στη βάση.")?;
             let books = party_rows(&st.conn, owner, Some(&own_vat))?;
             let all = ledger::load(&st.conn, company, &own_vat, &books)?;
+            w.set_name(if no_vat(&own_vat) { NO_VAT.into() } else { db::party_name(&st.conn, &own_vat).into() });
             Ok::<_, String>((books, all))
         })();
         let (books, all) = match read {
@@ -1284,6 +1317,46 @@ fn open_party(shared: &Shared, company: i64, vat: &str) -> Result<(), String> {
         if let Err(e) = open_document(&st, company, &mark) {
             fail(&w, &e);
         }
+    });
+
+    let (weak, st, own_vat) = (w.as_weak(), Rc::downgrade(shared), vat.to_string());
+    w.on_save_name(move |name| {
+        let (w, Some(st)) = (weak.unwrap(), st.upgrade()) else { return };
+        let saved = db::rename_party(&st.borrow().conn, &own_vat, &name);
+        match saved {
+            Ok(()) => {
+                w.set_rename_open(false);
+                reload_all(&st);
+            }
+            Err(e) => w.set_rename_error(e.into()),
+        }
+    });
+
+    let (weak, st, own_vat) = (w.as_weak(), Rc::downgrade(shared), vat.to_string());
+    w.on_search_name(move || {
+        let (w, Some(st)) = (weak.unwrap(), st.upgrade()) else { return };
+        let ready = (|| {
+            let st = st.borrow();
+            let owner = st.companies.iter().find(|c| c.id == company).ok_or("Η εταιρεία δεν υπάρχει πια στη βάση.")?;
+            Ok::<_, String>((vat::of(&vat::places(&st.conn, company)?, &own_vat), registry_codes(st.vault.as_ref(), owner)?))
+        })();
+        let (place, codes) = match ready {
+            Ok(ready) => ready,
+            Err(e) => return w.set_rename_error(e.into()),
+        };
+        w.set_rename_error("".into());
+        w.set_searching(true);
+        let (weak, vat) = (w.as_weak(), own_vat.clone());
+        std::thread::spawn(move || {
+            let found = vat::lookup(&vat, &place, codes.as_ref());
+            let _ = weak.upgrade_in_event_loop(move |w| {
+                w.set_searching(false);
+                match found {
+                    Ok(name) => w.set_new_name(name.into()),
+                    Err(e) => w.set_rename_error(e.into()),
+                }
+            });
+        });
     });
 
     // Η κίνηση της φόρμας, όπως ήταν όταν άνοιξε.
@@ -1756,6 +1829,19 @@ fn login(state: &mut State, create: bool, user: &str, password: &str) -> Result<
     Ok(())
 }
 
+/// Οι κωδικοί Μητρώου για αποθήκευση: χωρίς όνομα σβήνονται, με κενό κωδικό μένει ο αποθηκευμένος.
+fn registry_form(vault: &Vault, company: &Company, user: &str, password: &str) -> Result<(String, String), String> {
+    let user = user.trim();
+    if user.is_empty() {
+        return Ok(Default::default());
+    }
+    let password = if password.is_empty() { company.registry.1.clone() } else { vault.enc(password) };
+    if password.is_empty() {
+        return Err("Γράψε και τον κωδικό.".into());
+    }
+    Ok((vault.enc(user), password))
+}
+
 /// Έλεγχος και αποθήκευση της φόρμας εταιρείας (id 0 = νέα)· επιστρέφει το id.
 fn save_company(state: &State, id: i64, form: &CompanyForm) -> Result<i64, String> {
     let vault = state.vault.as_ref().ok_or("Η βάση είναι κλειδωμένη.")?;
@@ -1765,7 +1851,7 @@ fn save_company(state: &State, id: i64, form: &CompanyForm) -> Result<i64, Strin
         key => vault.enc(key),
     };
     let user_id = form.user_id.trim();
-    let c = Company { id, name: form.name.trim().into(), vat: form.vat.trim().into(), user_id: vault.enc(user_id), key, prod: form.prod, quarterly: form.quarterly };
+    let c = Company { id, name: form.name.trim().into(), vat: form.vat.trim().into(), user_id: vault.enc(user_id), key, prod: form.prod, quarterly: form.quarterly, ..Default::default() };
     if c.name.is_empty() || user_id.is_empty() || c.key.is_empty() {
         return Err("Συμπλήρωσε επωνυμία, myDATA User ID και Subscription Key.".into());
     }
@@ -1903,7 +1989,10 @@ fn fetch(ui: &AppWindow, form: Option<&FetchWindow>, state: &State, companies: &
     let (mut jobs, mut failures) = (vec![], vec![]);
     for company in companies {
         match vault.dec(&company.user_id).and_then(|user| Ok((user, vault.dec(&company.key)?))) {
-            Ok((user, key)) if !user.is_empty() && !key.is_empty() && !company.vat.is_empty() => jobs.push((company.clone(), user, key)),
+            Ok((user, key)) if !user.is_empty() && !key.is_empty() && !company.vat.is_empty() => {
+                // Χωρίς αυτούς η λήψη συνεχίζει, απλώς ψάχνει επωνυμίες μόνο στο VIES.
+                jobs.push((company.clone(), user, key, registry_codes(Some(vault), company).unwrap_or_default()));
+            }
             Ok(_) => failures.push(format!("{}: δεν έχει ΑΦΜ ή δικά της κλειδιά myDATA. Συμπλήρωσέ τα στην «Επεξεργασία εταιρείας».", company.name)),
             Err(e) => failures.push(format!("{}: {e}", company.name)),
         }
@@ -1935,7 +2024,7 @@ fn fetch(ui: &AppWindow, form: Option<&FetchWindow>, state: &State, companies: &
                 }
             });
         };
-        let run = |company: &Company, user_id: &str, key: &str| -> Result<String, String> {
+        let run = |company: &Company, user_id: &str, key: &str, codes: Option<&vat::Codes>| -> Result<String, String> {
             let client = mydata::Client::new(user_id, key, company.prod);
             let mut pages = 0;
             let get = |endpoint, params: &[(&str, String)]| {
@@ -1948,14 +2037,18 @@ fn fetch(ui: &AppWindow, form: Option<&FetchWindow>, state: &State, companies: &
 
             let missing = db::nameless(&conn, company)?;
             if !missing.is_empty() {
-                tell(format!("Αναζήτηση {} επωνυμιών στο VIES…", missing.len()), false, true, false);
-                db::save_names(&mut conn, &mydata::vies_names(&missing))?;
+                tell(format!("Αναζήτηση {} επωνυμιών στο VIES{}…", missing.len(), if codes.is_some() { " και στο Μητρώο ΑΑΔΕ" } else { "" }), false, true, false);
+                let (found, problem) = vat::names(&missing, codes);
+                db::save_names(&mut conn, &found)?;
+                if let Some(problem) = problem {
+                    return Ok(format!("{}: {} {problem}", company.name, summary(job, &done)));
+                }
             }
             Ok(format!("{}: {}", company.name, summary(job, &done)))
         };
         let mut messages = vec![];
-        for (company, user_id, key) in &jobs {
-            match run(company, user_id, key) {
+        for (company, user_id, key, codes) in &jobs {
+            match run(company, user_id, key, codes.as_ref()) {
                 Ok(message) => messages.push(message),
                 Err(e) if jobs.len() == 1 => failures.push(e),
                 Err(e) => failures.push(format!("{}: {e}", company.name)),
@@ -2350,6 +2443,17 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
         }
     });
 
+    // Από τη λίστα: στην καρτέλα του, με τη φόρμα ανοιχτή.
+    let (weak, st, v) = (ui.as_weak(), state.clone(), view.clone());
+    ui.on_rename_party(move |vat| {
+        let company = v.borrow().company;
+        if let Err(e) = open_party(&st, company, &vat) {
+            return say(&weak.unwrap(), &e, true);
+        }
+        let st = st.borrow();
+        st.parties.iter().filter(|((id, v), _)| *id == company && vat == *v).for_each(|(_, w)| w.invoke_rename());
+    });
+
     let (weak, st, v) = (ui.as_weak(), state.clone(), view.clone());
     ui.on_open_mark(move |mark| {
         if let Err(e) = open_mark(&st, v.borrow().company, &mark) {
@@ -2491,6 +2595,15 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
             }
             return;
         }
+        if mode == REGISTRY {
+            let Some(c) = st.company(&ui) else { return };
+            let user = st.vault.as_ref().map_or(Ok(String::new()), |v| v.dec(&c.registry.0));
+            ui.set_form_error(user.as_ref().err().cloned().unwrap_or_default().into());
+            ui.set_registry_user(user.unwrap_or_default().into());
+            ui.set_registry_password("".into());
+            ui.set_dialog(REGISTRY);
+            return;
+        }
         let current = st.company(&ui).filter(|_| mode == EDIT || mode == DELETE).cloned();
         let c = current.unwrap_or(Company { prod: true, ..Default::default() });
         let user_id = st.vault.as_ref().map(|v| v.dec(&c.user_id)).unwrap_or(Ok(String::new()));
@@ -2505,6 +2618,26 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
         });
         ui.set_delete_confirm("".into());
         ui.set_dialog(mode);
+    });
+
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_save_registry(move || {
+        let ui = weak.unwrap();
+        let saved = (|| {
+            let mut st = st.borrow_mut();
+            let c = st.company(&ui).cloned().ok_or("Η εταιρεία δεν υπάρχει πια στη βάση.")?;
+            let codes = registry_form(st.vault.as_ref().ok_or("Η βάση είναι κλειδωμένη.")?, &c, &ui.get_registry_user(), &ui.get_registry_password())?;
+            db::save_registry(&st.conn, c.id, &codes)?;
+            reload_companies(&mut st)
+        })();
+        match saved {
+            Ok(()) => {
+                ui.set_registry_password("".into());
+                ui.set_dialog(0);
+                reload_all(&st);
+            }
+            Err(e) => ui.set_form_error(e.into()),
+        }
     });
 
     let (weak, st) = (ui.as_weak(), state.clone());
@@ -2776,6 +2909,18 @@ mod tests {
     }
 
     #[test]
+    fn registry_codes_are_kept_changed_and_cleared() {
+        let (vault, _) = Vault::create("α", "123").unwrap();
+        let mut c = Company::default();
+        assert!(registry_form(&vault, &c, "u", "").is_err() && registry_codes(Some(&vault), &c).unwrap().is_none());
+        c.registry = registry_form(&vault, &c, " u ", "p").unwrap();
+        assert!(!c.registry.1.contains('p') || c.registry.1.starts_with("enc:"));
+        c.registry = registry_form(&vault, &c, "u2", "").unwrap(); // ο κωδικός μένει
+        assert_eq!(registry_codes(Some(&vault), &c).unwrap(), Some(("u2".into(), "p".into())));
+        assert_eq!(registry_form(&vault, &c, "", "").unwrap(), Default::default());
+    }
+
+    #[test]
     fn remembers_the_window() {
         let read = |s: &str| saved_place(&serde_json::from_str(s).unwrap());
         let place = Rect { x: -1500, y: 20, w: 1300, h: 800 };
@@ -2901,6 +3046,12 @@ mod tests {
         assert_eq!((form.amount.as_str(), form.linked, form.incoming, w.get_form_open()), ("124,00", false, false, true));
         w.invoke_save_payment();
         assert_eq!(w.get_balance(), "0,00");
+
+        w.invoke_rename();
+        w.invoke_save_name(" ".into());
+        assert!(w.get_rename_open() && !w.get_rename_error().is_empty());
+        w.invoke_save_name("Νέα επωνυμία".into());
+        assert_eq!((w.get_name().as_str(), w.get_rename_open()), ("Νέα επωνυμία", false));
 
         // Πολλοί μαζί από τη λίστα: ο Α είναι εξοφλημένος, στον Β οφείλουμε, ο Γ μας οφείλει.
         for (mark, kind, vat) in [("3", "expense", "B"), ("4", "income", "C")] {
