@@ -204,6 +204,9 @@ fn number_key(r: &BookRow) -> (String, u64, String) {
     (fold(&r.series), r.aa.parse().unwrap_or(u64::MAX), r.aa.clone())
 }
 
+/// Η στήλη του τρόπου πληρωμής στα βιβλία (Col.w, Col.shown).
+const PAYMENT: i32 = 11;
+
 fn sort_rows(rows: &mut [BookRow], column: i32, descending: bool) {
     rows.sort_by(|a, b| {
         let by = match column {
@@ -217,6 +220,7 @@ fn sort_rows(rows: &mut [BookRow], column: i32, descending: bool) {
             8 => a.status.cmp(&b.status),
             9 => a.part.0.total_cmp(&b.part.0),
             10 => a.part.1.total_cmp(&b.part.1),
+            PAYMENT => a.payment.cmp(&b.payment),
             _ => a.date.cmp(&b.date),
         };
         let by = by.then(a.date.cmp(&b.date)).then(a.mark.cmp(&b.mark));
@@ -382,6 +386,7 @@ fn table(rows: &[BookRow]) -> (ModelRc<Row>, Totals) {
         gross: money(r.gross).into(),
         part: money(r.part.0).into(),
         part_vat: money(r.part.1).into(),
+        payment: r.payment.as_str().into(),
         status: status(&r.status).0.into(),
         tone: status(&r.status).1,
         credit: CREDIT.contains(&r.invoice_type.as_str()),
@@ -408,6 +413,13 @@ fn reload_documents(ui: &AppWindow, state: &State, view: &mut View, company: &Co
         let hay = fold(&format!("{} {} {} {} {}", r.party, r.vat_no, number(&r.series, &r.aa), type_name(&r.invoice_type), r.mark));
         words.iter().all(|w| hay.contains(w))
     });
+    if let Some((from, to)) = range && ui.global::<Col>().get_shown().row_data(PAYMENT as usize) == Some(true) {
+        let mut methods = ledger::methods(&state.conn, company.id, kind, from, to)?;
+        for r in &mut rows {
+            let (codes, chosen) = methods.remove(&r.mark).unwrap_or_default();
+            r.payment = method_text(&codes, chosen);
+        }
+    }
     sort_rows(&mut rows, ui.get_sort_column(), ui.get_sort_descending());
     let (table, totals) = table(&rows);
     ui.set_rows(table);
@@ -1013,6 +1025,7 @@ fn reload_balances(ui: &AppWindow, state: &State, view: &mut View, company: &Com
             5 => a.credit.cmp(&b.credit),
             6 => a.balance().cmp(&b.balance()),
             7 => place(&a.vat).cmp(&place(&b.vat)),
+            8 => a.last.cmp(&b.last),
             _ => std::cmp::Ordering::Equal,
         };
         let names = || fold(a_name).cmp(&fold(b_name)).then_with(|| a.vat.cmp(&b.vat));
@@ -1030,6 +1043,7 @@ fn reload_balances(ui: &AppWindow, state: &State, view: &mut View, company: &Com
         name: name.into(),
         vat: b.vat.as_str().into(),
         documents: b.documents.to_string().into(),
+        last: b.last.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
         before: cents(b.before),
         debit: cents(b.debit),
         credit: cents(b.credit),
@@ -1147,9 +1161,14 @@ fn payment_means() -> Vec<(&'static str, &'static str)> {
     [("1", "Τράπεζα"), ("2", "Τράπεζα αλλοδαπής")].into_iter().chain(rest).chain([("0", "Άλλο (π.χ. συμψηφισμός)")]).collect()
 }
 
-fn ledger_row(e: &ledger::Entry) -> LedgerRow {
+/// Με αστερίσκο όταν τον όρισε ο χρήστης.
+fn method_text(codes: &[String], chosen: bool) -> String {
     let means = |code: &String| payment_means().iter().find(|m| m.0 == code).map(|m| m.1).or(names::find(names::PAYMENT_METHODS, code)).unwrap_or(code).to_string();
-    let method = e.methods.iter().map(means).collect::<Vec<_>>().join(" + ");
+    let text = codes.iter().map(means).collect::<Vec<_>>().join(" + ");
+    if text.is_empty() { "Δεν δηλώνεται".into() } else if chosen { format!("{text} *") } else { text }
+}
+
+fn ledger_row(e: &ledger::Entry) -> LedgerRow {
     let (what, number, tone) = match &e.source {
         ledger::Source::Document { income, .. } => (type_name(&e.invoice_type), number(&e.series, &e.aa), if *income { 1 } else { 2 }),
         ledger::Source::Payment(p) => {
@@ -1161,7 +1180,7 @@ fn ledger_row(e: &ledger::Entry) -> LedgerRow {
         date: e.date.format("%d/%m/%Y").to_string().into(),
         what: what.into(),
         number: number.into(),
-        method: if method.is_empty() { "Δεν δηλώνεται".into() } else if e.chosen { format!("{method} *").into() } else { method.into() },
+        method: method_text(&e.methods, e.chosen).into(),
         debit: cents(e.debit),
         credit: cents(e.credit),
         balance: cents(e.balance),
@@ -2081,7 +2100,7 @@ fn summary(job: Job, done: &db::Stored) -> String {
 }
 
 /// Νέο κύριο παράθυρο. `like`: ξεκινά με την εταιρεία και την οθόνη ενός ανοιχτού.
-/// Πλάτη στηλών και ύψος προεπισκόπησης, και η τελευταία βάση, στον φάκελο της εφαρμογής: η ίδια η βάση είναι κοινή με το mydata-classifier.
+/// Πλάτη και επιλογή στηλών, ύψος προεπισκόπησης, και η τελευταία βάση, στον φάκελο της εφαρμογής: η ίδια η βάση είναι κοινή με το mydata-classifier.
 fn layout() -> serde_json::Value {
     let text = std::fs::read_to_string(db::data_dir().join(LAYOUT)).unwrap_or_default();
     serde_json::from_str(&text).ok().filter(serde_json::Value::is_object).unwrap_or_else(|| serde_json::json!({}))
@@ -2096,15 +2115,26 @@ fn saved_columns(layout: &serde_json::Value, count: usize) -> Option<Vec<f32>> {
 
 const LAYOUT: &str = "desktop-layout.json";
 
+/// Τα αποθηκευμένα πάνω στα αρχικά: στήλες που προστέθηκαν μετά την αποθήκευση μένουν όπως είναι.
+fn over<T: Clone + 'static>(now: ModelRc<T>, kept: Option<Vec<T>>) -> ModelRc<T> {
+    let Some(mut all) = kept.filter(|k| k.len() <= now.row_count()) else { return now };
+    all.extend(now.iter().skip(all.len()));
+    model(all)
+}
+
 fn keep_layout(col: Col) {
     let saved = layout();
-    if let Some(widths) = saved_columns(&saved, col.get_w().row_count()) {
-        col.set_w(model(widths));
-    }
+    let count = saved["columns"].as_array().map_or(0, Vec::len);
+    col.set_w(over(col.get_w(), saved_columns(&saved, count)));
+    let shown = |key: &str| saved[key].as_array().and_then(|a| a.iter().map(|v| v.as_bool()).collect());
+    col.set_shown(over(col.get_shown(), shown("shown")));
+    col.set_party_shown(over(col.get_party_shown(), shown("party-shown")));
     if let Some(h) = saved["preview"].as_f64().filter(|h| (120.0..=3000.0).contains(h)) {
         col.set_preview(h as f32);
     }
     col.on_columns_set(|w| write_layout("columns", w.iter().collect::<Vec<f32>>().into()));
+    col.on_party_shown_set(|s| write_layout("party-shown", s.iter().collect::<Vec<bool>>().into()));
+    col.on_shown_set(|s| write_layout("shown", s.iter().collect::<Vec<bool>>().into()));
     col.on_preview_set(|h| write_layout("preview", h.into()));
 }
 
@@ -2958,6 +2988,8 @@ mod tests {
         for bad in [r#"{"columns":[82,0,120]}"#, r#"{"columns":[0,0,120,0]}"#, r#"{"columns":[82,-5,120,0]}"#, r#"{"columns":["82",0,120,0]}"#, "{}"] {
             assert_eq!(read(bad), None, "{bad}");
         }
+        let over = |kept: Option<Vec<i32>>| over(model(vec![1, 2, 3]), kept).iter().collect::<Vec<_>>();
+        assert_eq!([over(Some(vec![7, 8])), over(None), over(Some(vec![0; 4]))], [[7, 8, 3], [1, 2, 3], [1, 2, 3]]);
     }
 
     #[test]

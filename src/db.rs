@@ -53,6 +53,8 @@ pub struct BookRow {
     pub vat: f64,
     pub gross: f64,
     pub status: String,
+    /// Τρόπος πληρωμής, όπως φαίνεται· κενό όσο η στήλη του είναι κρυμμένη.
+    pub payment: String,
     /// Αξία και ΦΠΑ που συμμετέχουν σε ένα κελί της Συμφωνίας Φ2.
     pub part: (f64, f64),
 }
@@ -835,6 +837,7 @@ pub fn book(conn: &Connection, company: &Company, kind: Kind, from: NaiveDate, t
                 vat: r.get(8)?,
                 gross: r.get(9)?,
                 status: r.get(10)?,
+                payment: String::new(),
                 part: (0.0, 0.0),
             })
         })?

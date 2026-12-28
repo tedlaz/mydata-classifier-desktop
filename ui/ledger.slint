@@ -1,5 +1,5 @@
 import { Button, ComboBox, LineEdit, ListView, Palette, Switch } from "std-widgets.slint";
-import { Card, Cell, Chip, Col, FormRow, FillButton, PageTitle, Tone, Totals, Value } from "common.slint";
+import { Card, Cell, Chip, Col, ColumnsButton, FormRow, FillButton, PageTitle, Tone, Totals, Value } from "common.slint";
 import { DateField } from "date.slint";
 
 // tone: 1 έσοδο, 2 έξοδο, 9 είσπραξη ή πληρωμή, 0 μεταφορά. side: 1 μας οφείλει, 2 οφείλουμε, 0 μηδέν.
@@ -342,7 +342,7 @@ export component PartyWindow inherits Window {
 
 // Συγκεντρωτικά: μία γραμμή ανά πελάτη ή προμηθευτή.
 export struct PartyRow {
-    name: string, vat: string, documents: string, before: string, debit: string, credit: string, balance: string, side: int, both: bool,
+    name: string, vat: string, documents: string, last: string, before: string, debit: string, credit: string, balance: string, side: int, both: bool,
     // Σημερινό υπόλοιπο χωρίς πρόσημο. due-side: 1 είσπραξη, 2 πληρωμή, 0 εξοφλημένο.
     due: string, due-side: int,
     marked: bool,
@@ -357,11 +357,17 @@ component SortHead inherits Rectangle {
     in property <bool> descending;
     in property <bool> right;
     callback clicked();
+    // Δεξί κλικ, με τη θέση του στο παράθυρο.
+    callback menu(length);
     background: touch.has-hover ? Palette.control-background : transparent;
     accessible-role: button;
     accessible-label: "Ταξινόμηση κατά " + root.title;
     accessible-action-default => { root.clicked(); }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(e) => { if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) { root.menu(self.absolute-position.x + self.mouse-x); } }
+    }
     Cell { width: 100%; height: 100%; right: root.right; font-weight: 600; text: root.title + (root.active ? (root.descending ? " ↓" : " ↑") : ""); }
 }
 
@@ -400,6 +406,11 @@ export component PartiesPage inherits VerticalLayout {
     property <length> vat: 90px;
     property <length> count: root.narrow ? 60px : 100px;
 
+    pure function shown(column: int) -> bool {
+        Col.party-shown[column] && (column != 7 || root.show-place) && (column != 3 || root.year > 0)
+    }
+    function choose(x: length) { columns-menu.show({ x: x - table.absolute-position.x, y: 32px }); }
+
     function sort(column: int) {
         root.descending = root.sort-column == column ? !root.descending : column >= 2 && column != 7;
         root.sort-column = column;
@@ -430,7 +441,7 @@ export component PartiesPage inherits VerticalLayout {
         if root.marked > 1: Button { text: "Κλείσιμο υπολοίπων (" + root.open + ")…"; enabled: root.open > 0; clicked => { root.close-all(); } }
         if root.marked <= 1: Button { text: "Άνοιγμα καρτέλας"; enabled: root.selected >= 0; clicked => { root.opened(root.rows[root.selected].vat); } }
     }
-    Card {
+    table := Card {
         vertical-stretch: 1;
         min-height: 160px;
         clip: true;
@@ -441,14 +452,15 @@ export component PartiesPage inherits VerticalLayout {
                 padding-left: 10px;
                 padding-right: 10px + Col.scrollbar;
                 spacing: root.gap;
-                SortHead { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; title: root.customers ? "Πελάτης" : "Προμηθευτής"; active: root.sort-column == 0; descending: root.descending; clicked => { root.sort(0); } }
-                SortHead { width: root.vat; title: "ΑΦΜ"; active: root.sort-column == 1; descending: root.descending; clicked => { root.sort(1); } }
-                if root.show-place: SortHead { width: 110px; title: "Είδος"; active: root.sort-column == 7; descending: root.descending; clicked => { root.sort(7); } }
-                SortHead { width: root.count; right: true; title: root.narrow ? "Παρ/κά" : "Παραστατικά"; active: root.sort-column == 2; descending: root.descending; clicked => { root.sort(2); } }
-                if root.year > 0: SortHead { width: root.money; right: true; title: root.narrow ? "Μεταφορά" : "Από μεταφορά"; active: root.sort-column == 3; descending: root.descending; clicked => { root.sort(3); } }
-                SortHead { width: root.money; right: true; title: "Χρέωση"; active: root.sort-column == 4; descending: root.descending; clicked => { root.sort(4); } }
-                SortHead { width: root.money; right: true; title: "Πίστωση"; active: root.sort-column == 5; descending: root.descending; clicked => { root.sort(5); } }
-                SortHead { width: root.money; right: true; title: "Υπόλοιπο"; active: root.sort-column == 6; descending: root.descending; clicked => { root.sort(6); } }
+                SortHead { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; title: root.customers ? "Πελάτης" : "Προμηθευτής"; active: root.sort-column == 0; descending: root.descending; clicked => { root.sort(0); } menu(x) => { root.choose(x); } }
+                if root.shown(1): SortHead { width: root.vat; title: "ΑΦΜ"; active: root.sort-column == 1; descending: root.descending; clicked => { root.sort(1); } menu(x) => { root.choose(x); } }
+                if root.shown(7): SortHead { width: 110px; title: "Είδος"; active: root.sort-column == 7; descending: root.descending; clicked => { root.sort(7); } menu(x) => { root.choose(x); } }
+                if root.shown(2): SortHead { width: root.count; right: true; title: root.narrow ? "Παρ/κά" : "Παραστατικά"; active: root.sort-column == 2; descending: root.descending; clicked => { root.sort(2); } menu(x) => { root.choose(x); } }
+                if root.shown(8): SortHead { width: 90px; title: "Τελευταίο"; active: root.sort-column == 8; descending: root.descending; clicked => { root.sort(8); } menu(x) => { root.choose(x); } }
+                if root.shown(3): SortHead { width: root.money; right: true; title: root.narrow ? "Μεταφορά" : "Από μεταφορά"; active: root.sort-column == 3; descending: root.descending; clicked => { root.sort(3); } menu(x) => { root.choose(x); } }
+                if root.shown(4): SortHead { width: root.money; right: true; title: "Χρέωση"; active: root.sort-column == 4; descending: root.descending; clicked => { root.sort(4); } menu(x) => { root.choose(x); } }
+                if root.shown(5): SortHead { width: root.money; right: true; title: "Πίστωση"; active: root.sort-column == 5; descending: root.descending; clicked => { root.sort(5); } menu(x) => { root.choose(x); } }
+                if root.shown(6): SortHead { width: root.money; right: true; title: "Υπόλοιπο"; active: root.sort-column == 6; descending: root.descending; clicked => { root.sort(6); } menu(x) => { root.choose(x); } }
             }
             Rectangle { height: 2px; background: Tone.ink(root.customers ? 1 : 2); }
             keys := FocusScope {
@@ -520,13 +532,14 @@ export component PartiesPage inherits VerticalLayout {
                                 Cell { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; text: row.name != "" ? row.name : "(χωρίς επωνυμία)"; color: ink; }
                                 if row.both && !root.narrow && !chosen: VerticalLayout { alignment: center; Chip { text: root.customers ? "και προμηθευτής" : "και πελάτης"; tone: root.customers ? 2 : 1; } }
                             }
-                            Cell { width: root.vat; text: row.vat; color: ink; }
-                            if root.show-place: Cell { width: 110px; text: row.place; color: chosen || row.place-tone == 0 ? ink : Tone.ink(row.place-tone); }
-                            Cell { width: root.count; right: true; text: row.documents; color: ink; }
-                            if root.year > 0: Cell { width: root.money; right: true; text: row.before; color: ink; }
-                            Cell { width: root.money; right: true; text: row.debit; color: ink; }
-                            Cell { width: root.money; right: true; text: row.credit; color: ink; }
-                            Cell { width: root.money; right: true; text: row.balance; font-weight: 600; color: chosen || row.side == 0 ? ink : Tone.ink(row.side); }
+                            if root.shown(1): Cell { width: root.vat; text: row.vat; color: ink; }
+                            if root.shown(7): Cell { width: 110px; text: row.place; color: chosen || row.place-tone == 0 ? ink : Tone.ink(row.place-tone); }
+                            if root.shown(2): Cell { width: root.count; right: true; text: row.documents; color: ink; }
+                            if root.shown(8): Cell { width: 90px; text: row.last; color: ink; }
+                            if root.shown(3): Cell { width: root.money; right: true; text: row.before; color: ink; }
+                            if root.shown(4): Cell { width: root.money; right: true; text: row.debit; color: ink; }
+                            if root.shown(5): Cell { width: root.money; right: true; text: row.credit; color: ink; }
+                            if root.shown(6): Cell { width: root.money; right: true; text: row.balance; font-weight: 600; color: chosen || row.side == 0 ? ink : Tone.ink(row.side); }
                         }
                     }
                 }
@@ -538,11 +551,27 @@ export component PartiesPage inherits VerticalLayout {
                 padding-right: 10px + Col.scrollbar;
                 spacing: root.gap;
                 Cell { horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; text: root.total.name; font-weight: 600; }
-                Cell { width: root.count; right: true; text: root.total.documents; font-weight: 600; }
-                if root.year > 0: Cell { width: root.money; right: true; text: root.total.before; font-weight: 600; }
-                Cell { width: root.money; right: true; text: root.total.debit; font-weight: 600; }
-                Cell { width: root.money; right: true; text: root.total.credit; font-weight: 600; }
-                Cell { width: root.money; right: true; text: root.total.balance; font-weight: 700; color: root.total.side == 0 ? Palette.foreground : Tone.ink(root.total.side); }
+                if root.shown(2): Cell { width: root.count; right: true; text: root.total.documents; font-weight: 600; }
+                if root.shown(8): Rectangle { width: 90px; }
+                if root.shown(3): Cell { width: root.money; right: true; text: root.total.before; font-weight: 600; }
+                if root.shown(4): Cell { width: root.money; right: true; text: root.total.debit; font-weight: 600; }
+                if root.shown(5): Cell { width: root.money; right: true; text: root.total.credit; font-weight: 600; }
+                if root.shown(6): Cell { width: root.money; right: true; text: root.total.balance; font-weight: 700; color: root.total.side == 0 ? Palette.foreground : Tone.ink(root.total.side); }
+            }
+        }
+        ColumnsButton { x: parent.width - 26px; y: 5px; clicked(x) => { root.choose(x); } }
+        // Χωρίς μέγεθος: ανοίγει μόνο με show(), από την κεφαλίδα.
+        columns-menu := ContextMenuArea {
+            x: 0px; y: 0px; width: 0px; height: 0px;
+            Menu {
+                // Κλειδωμένες όσες δεν χωράνε ή δεν έχουν νόημα τώρα.
+                for c in [{ i: 1, t: "ΑΦΜ", on: true }, { i: 7, t: "Είδος", on: root.show-place }, { i: 2, t: "Παραστατικά", on: true }, { i: 8, t: "Τελευταίο παραστατικό", on: true }, { i: 3, t: "Από μεταφορά", on: root.year > 0 }, { i: 4, t: "Χρέωση", on: true }, { i: 5, t: "Πίστωση", on: true }, { i: 6, t: "Υπόλοιπο", on: true }]: MenuItem {
+                    title: c.t;
+                    enabled: c.on;
+                    checkable: true;
+                    checked: Col.party-shown[c.i];
+                    activated => { Col.party-shown[c.i] = !Col.party-shown[c.i]; Col.party-shown-set(Col.party-shown); }
+                }
             }
         }
         if root.rows.length == 0: Text { text: root.search != "" || (root.customers ? root.customer-place : root.supplier-place) > 0 ? "Κανένας δεν ταιριάζει στην αναζήτηση." : root.customers ? "Δεν υπάρχουν πελάτες." : "Δεν υπάρχουν προμηθευτές."; opacity: 0.7; }

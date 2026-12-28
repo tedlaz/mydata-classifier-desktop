@@ -3,7 +3,7 @@ import { Button, ListView, Palette, ScrollView } from "std-widgets.slint";
 export struct Row {
     date: string, type: string, number: string, party: string, vat-no: string,
     net: string, vat: string, gross: string,
-    status: string, tone: int, credit: bool, part: string, part-vat: string,
+    status: string, tone: int, credit: bool, part: string, part-vat: string, payment: string,
 }
 export struct Totals { label: string, net: string, vat: string, gross: string, part: string, part-vat: string }
 export struct Field { label: string, value: string }
@@ -67,7 +67,7 @@ export component Value inherits TextInput {
     selection-foreground-color: Palette.foreground;
 }
 
-// ΑΦΜ που ανοίγει την καρτέλα του συναλλασσομένου.
+// ΑΦΜ που ανοίγει την καρτέλα του συναλλασσομένου· στους πίνακες και ο αριθμός που ανοίγει το παραστατικό.
 export component VatLink inherits Rectangle {
     in property <string> vat;
     in property <color> tint: Tone.ink(3);
@@ -91,8 +91,8 @@ export component VatLink inherits Rectangle {
             reject
         }
     }
-    label := Text { x: 0px; height: 100%; text: root.vat; color: root.tint; font-size: root.font-size; font-weight: root.font-weight; vertical-alignment: center; }
-    Rectangle { x: 0px; y: (parent.height + label.preferred-height) / 2 - 1px; width: label.preferred-width; height: keys.has-focus ? 2px : 1px; background: root.tint; visible: touch.has-hover || keys.has-focus || root.focusable; }
+    label := Text { x: 0px; width: min(root.width, self.preferred-width); height: 100%; overflow: elide; text: root.vat; color: root.tint; font-size: root.font-size; font-weight: root.font-weight; vertical-alignment: center; }
+    Rectangle { x: 0px; y: (parent.height + label.preferred-height) / 2 - 1px; width: label.width; height: keys.has-focus ? 2px : 1px; background: root.tint; visible: touch.has-hover || keys.has-focus || root.focusable; }
 }
 
 export component Card inherits Rectangle {
@@ -104,7 +104,13 @@ export component Card inherits Rectangle {
 // Ίδια πλάτη σε κεφαλίδα, γραμμές και σύνολα· αλλάζουν με σύρσιμο στην κεφαλίδα.
 export global Col {
     // Σε στενό παράθυρο στενεύουν όλες, ως τα 40px. Με τον αριθμό της στήλης (Head.index). 1 τύπος: 0 = αυτόματο· 3 επωνυμία: πάντα ό,τι περισσεύει.
-    in-out property <[length]> w: [82px, 0px, 120px, 0px, 90px, 100px, 100px, 100px, 118px, 100px, 100px];
+    in-out property <[length]> w: [82px, 0px, 120px, 0px, 90px, 100px, 100px, 100px, 118px, 100px, 100px, 130px];
+    // Ποιες στήλες δείχνουν τα βιβλία. Η επωνυμία μένει πάντα. 11 τρόπος πληρωμής: μόνο αν ζητηθεί (ανοίγει κάθε XML).
+    in-out property <[bool]> shown: [true, true, true, true, true, true, true, true, true, true, true, false];
+    callback shown-set([bool]);
+    // Το ίδιο για πελάτες και προμηθευτές, με τον αριθμό ταξινόμησης της στήλης.
+    in-out property <[bool]> party-shown: [true, true, true, true, true, true, true, true, false];
+    callback party-shown-set([bool]);
     // Ύψος της προεπισκόπησης κάτω από το βιβλίο.
     in-out property <length> preview: 250px;
     out property <length> scrollbar: 16px;
@@ -155,11 +161,17 @@ component Head inherits Rectangle {
     in property <bool> right;
     callback sort(int);
     callback resize(int, length, length);
+    // Δεξί κλικ, με τη θέση του στο παράθυρο.
+    callback menu(length);
     background: touch.has-hover ? Palette.control-background : transparent;
     accessible-role: button;
     accessible-label: "Ταξινόμηση κατά " + title;
     accessible-action-default => { root.sort(root.index); }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.sort(root.index); } }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.sort(root.index); }
+        pointer-event(e) => { if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) { root.menu(self.absolute-position.x + self.mouse-x); } }
+    }
     Cell {
         width: 100%; height: 100%;
         right: root.right;
@@ -178,10 +190,29 @@ component Head inherits Rectangle {
         }
         grip := TouchArea {
             mouse-cursor: col-resize;
-            pointer-event(e) => { if (e.kind == PointerEventKind.up) { Col.columns-set(Col.w); } }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.up) {
+                    if (e.button == PointerEventButton.right) { root.menu(self.absolute-position.x + self.mouse-x); } else { Col.columns-set(Col.w); }
+                }
+            }
             moved => { root.resize(root.index, root.width, root.index < 3 ? self.mouse-x - self.pressed-x : self.pressed-x - self.mouse-x); }
         }
     }
+}
+
+// Στην άκρη της κεφαλίδας ενός πίνακα, πάνω από τη μπάρα κύλισης.
+export component ColumnsButton inherits Rectangle {
+    // Η θέση του στο παράθυρο.
+    callback clicked(length);
+    width: 22px;
+    height: 24px;
+    border-radius: 4px;
+    background: touch.has-hover ? Palette.control-background : transparent;
+    accessible-role: button;
+    accessible-label: "Επιλογή στηλών";
+    accessible-action-default => { root.clicked(root.absolute-position.x); }
+    Image { width: 16px; height: 16px; source: @image-url("icons/columns.svg"); colorize: Tone.ink(0); }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(root.absolute-position.x); } }
 }
 
 // Λίστα παραστατικών με ταξινόμηση και σύνολα: τα βιβλία και το παράθυρο «Αναλυτικά».
@@ -206,6 +237,11 @@ export component DocTable inherits Card {
     pure function scale(column: int) -> float { !root.narrow || column == 8 ? 1 : column == 0 ? 0.92 : 0.8 }
     pure function wide(column: int) -> length { Col.w[column] * root.scale(column) }
 
+    // Τα βιβλία: ο χρήστης διαλέγει στήλες.
+    in property <bool> pickable;
+    pure function shown(column: int) -> bool { root.pickable ? Col.shown[column] : column != 11 }
+    pure function room(column: int) -> length { root.shown(column) ? root.wide(column) + (root.narrow ? 8px : 10px) : 0px }
+
     function pick(i: int) {
         if (i >= 0 && i < root.rows.length) {
             root.selected = i;
@@ -220,9 +256,13 @@ export component DocTable inherits Card {
     }
 
     function sort(column: int) {
-        root.sort-descending = root.sort-column == column ? !root.sort-descending : (column == 0 || column >= 5);
+        root.sort-descending = root.sort-column == column ? !root.sort-descending : (column == 0 || (column >= 5 && column != 11));
         root.sort-column = column;
         root.sorted();
+    }
+
+    function choose(x: length) {
+        if (root.pickable) { columns-menu.show({ x: x - root.absolute-position.x, y: 32px }); }
     }
 
     // Ως εκεί που η επωνυμία μένει 40px.
@@ -239,16 +279,17 @@ export component DocTable inherits Card {
             padding-left: 10px;
             padding-right: 10px + Col.scrollbar;
             spacing: root.narrow ? 8px : 10px;
-            Head { index: 0; title: "Ημ/νία"; min-width: 40px; preferred-width: root.wide(0); max-width: root.wide(0); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
-            type-head := Head { index: 1; title: "Τύπος"; horizontal-stretch: 2; min-width: 40px; preferred-width: max(40px, root.wide(1)); max-width: Col.w[1] > 0px ? root.wide(1) : root.narrow ? 44px : 10000px; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
-            Head { index: 2; title: "Σειρά / Α/Α"; min-width: 40px; preferred-width: root.wide(2); max-width: root.wide(2); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
-            party-head := Head { index: 3; title: root.income ? "Πελάτης" : "Προμηθευτής"; horizontal-stretch: 3; min-width: 40px; preferred-width: 40px; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
-            Head { index: 4; title: "ΑΦΜ"; min-width: 40px; preferred-width: root.wide(4); max-width: root.wide(4); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
-            Head { index: 8; title: root.parts != 0 ? "Συμμετέχει" : "Κατάσταση"; min-width: 40px; preferred-width: root.wide(8); max-width: root.wide(8); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
-            net-head := Head { index: 5; title: "Καθαρή αξία"; right: true; min-width: 40px; preferred-width: root.wide(5); max-width: root.wide(5); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
-            vat-head := Head { index: 6; title: "ΦΠΑ"; right: true; min-width: 40px; preferred-width: root.wide(6); max-width: root.wide(6); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
-            last-head := Head { index: root.parts == 0 ? 7 : 9; title: root.parts == 0 ? "Σύνολο" : root.parts == 2 ? "Ποσό Ε3" : "Αξία στο κελί"; right: true; min-width: 40px; preferred-width: root.wide(self.index); max-width: root.wide(self.index); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
-            if root.parts == 1: Head { index: 10; title: "ΦΠΑ στο κελί"; right: true; min-width: 40px; preferred-width: root.wide(10); max-width: root.wide(10); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } }
+            if root.shown(0): Head { index: 0; title: "Ημ/νία"; min-width: 40px; preferred-width: root.wide(0); max-width: root.wide(0); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.shown(1): Head { index: 1; title: "Τύπος"; horizontal-stretch: 2; min-width: 40px; preferred-width: max(40px, root.wide(1)); max-width: Col.w[1] > 0px ? root.wide(1) : root.narrow ? 44px : 10000px; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.shown(2): Head { index: 2; title: "Σειρά / Α/Α"; min-width: 40px; preferred-width: root.wide(2); max-width: root.wide(2); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            party-head := Head { index: 3; title: root.income ? "Πελάτης" : "Προμηθευτής"; horizontal-stretch: 3; min-width: 40px; preferred-width: 40px; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.shown(4): Head { index: 4; title: "ΑΦΜ"; min-width: 40px; preferred-width: root.wide(4); max-width: root.wide(4); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.shown(8): Head { index: 8; title: root.parts != 0 ? "Συμμετέχει" : "Κατάσταση"; min-width: 40px; preferred-width: root.wide(8); max-width: root.wide(8); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.shown(11): Head { index: 11; title: "Τρόπος πληρωμής"; min-width: 40px; preferred-width: root.wide(11); max-width: root.wide(11); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.shown(5): Head { index: 5; title: "Καθαρή αξία"; right: true; min-width: 40px; preferred-width: root.wide(5); max-width: root.wide(5); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.shown(6): Head { index: 6; title: "ΦΠΑ"; right: true; min-width: 40px; preferred-width: root.wide(6); max-width: root.wide(6); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.parts != 0 || root.shown(7): Head { index: root.parts == 0 ? 7 : 9; title: root.parts == 0 ? "Σύνολο" : root.parts == 2 ? "Ποσό Ε3" : "Αξία στο κελί"; right: true; min-width: 40px; preferred-width: root.wide(self.index); max-width: root.wide(self.index); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.parts == 1: Head { index: 10; title: "ΦΠΑ στο κελί"; right: true; min-width: 40px; preferred-width: root.wide(10); max-width: root.wide(10); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
         }
         Rectangle { height: 2px; background: Tone.ink(root.income ? 1 : 2); }
         keys := FocusScope {
@@ -283,11 +324,19 @@ export component DocTable inherits Card {
                         padding-left: 10px;
                         padding-right: 10px + Col.scrollbar;
                         spacing: root.narrow ? 8px : 10px;
-                        Cell { text: row.date; min-width: 40px; preferred-width: root.wide(0); max-width: root.wide(0); color: ink; }
-                        Cell { text: row.type; horizontal-stretch: 2; min-width: 40px; preferred-width: max(40px, root.wide(1)); max-width: Col.w[1] > 0px ? root.wide(1) : root.narrow ? 44px : 10000px; color: ink; }
-                        Cell { text: row.number; min-width: 40px; preferred-width: root.wide(2); max-width: root.wide(2); color: ink; }
+                        if root.shown(0): Cell { text: row.date; min-width: 40px; preferred-width: root.wide(0); max-width: root.wide(0); color: ink; }
+                        if root.shown(1): Cell { text: row.type; horizontal-stretch: 2; min-width: 40px; preferred-width: max(40px, root.wide(1)); max-width: Col.w[1] > 0px ? root.wide(1) : root.narrow ? 44px : 10000px; color: ink; }
+                        if root.shown(2): VatLink {
+                            min-width: 40px; preferred-width: root.wide(2); max-width: root.wide(2);
+                            vat: row.number;
+                            accessible-label: "Παραστατικό " + row.number;
+                            font-weight: 400;
+                            focusable: false;
+                            tint: root.selected == i ? ink : Tone.ink(3);
+                            clicked => { keys.focus(); root.pick(i); root.opened(i); }
+                        }
                         Cell { text: row.party; horizontal-stretch: 3; min-width: 40px; preferred-width: 40px; color: ink; }
-                        VatLink {
+                        if root.shown(4): VatLink {
                             min-width: 40px; preferred-width: root.wide(4); max-width: root.wide(4);
                             vat: row.vat-no;
                             font-weight: 400;
@@ -295,31 +344,63 @@ export component DocTable inherits Card {
                             tint: root.selected == i ? ink : Tone.ink(3);
                             clicked => { keys.focus(); root.pick(i); root.open-party(row.vat-no); }
                         }
-                        VerticalLayout {
+                        if root.shown(8): VerticalLayout {
                             min-width: 40px; preferred-width: root.wide(8); max-width: root.wide(8);
                             alignment: center;
                             if root.selected != i: Chip { text: row.status; tone: row.tone; }
                             if root.selected == i: Cell { text: row.status; color: ink; }
                         }
-                        Cell { text: row.net; right: true; min-width: 40px; preferred-width: root.wide(5); max-width: root.wide(5); color: amount; }
-                        Cell { text: row.vat; right: true; min-width: 40px; preferred-width: root.wide(6); max-width: root.wide(6); color: amount; }
+                        if root.shown(11): Cell { text: row.payment; min-width: 40px; preferred-width: root.wide(11); max-width: root.wide(11); color: ink; }
+                        if root.shown(5): Cell { text: row.net; right: true; min-width: 40px; preferred-width: root.wide(5); max-width: root.wide(5); color: amount; }
+                        if root.shown(6): Cell { text: row.vat; right: true; min-width: 40px; preferred-width: root.wide(6); max-width: root.wide(6); color: amount; }
                         if root.parts != 0: Cell { text: row.part; right: true; min-width: 40px; preferred-width: root.wide(9); max-width: root.wide(9); font-weight: 600; color: root.selected == i ? ink : Tone.ink(row.tone); }
                         if root.parts == 1: Cell { text: row.part-vat; right: true; min-width: 40px; preferred-width: root.wide(10); max-width: root.wide(10); font-weight: 600; color: root.selected == i ? ink : Tone.ink(row.tone); }
-                        if root.parts == 0: Cell { text: row.gross; right: true; min-width: 40px; preferred-width: root.wide(7); max-width: root.wide(7); color: amount; }
+                        if root.parts == 0 && root.shown(7): Cell { text: row.gross; right: true; min-width: 40px; preferred-width: root.wide(7); max-width: root.wide(7); color: amount; }
                     }
                 }
             }
         }
         Rectangle { height: 1px; background: Tone.line; }
-        // Με x, όχι σε διάταξη: ακριβώς κάτω από τις στήλες όσο κι αν έχουν στενέψει.
+        // Οι ίδιες στήλες με τις γραμμές, ώστε τα ποσά να πέφτουν ακριβώς από κάτω. Η λεζάντα απλώνεται πάνω στις πρώτες.
         Rectangle {
             height: 32px;
-            property <length> end: last-head.x + last-head.width;
-            Cell { x: 10px; width: net-head.x - 20px; height: 100%; text: root.totals.label; font-weight: 600; }
-            Cell { x: net-head.x - 1px; width: net-head.width; height: 100%; right: true; text: root.totals.net; font-weight: 600; color: Tone.ink(root.income ? 1 : 2); }
-            Cell { x: vat-head.x - 1px; width: vat-head.width; height: 100%; right: true; text: root.totals.vat; font-weight: 600; }
-            Cell { x: last-head.x - 1px; width: last-head.width; height: 100%; right: true; text: root.parts == 0 ? root.totals.gross : root.totals.part; font-weight: root.parts == 0 ? 600 : 700; }
-            if root.parts == 1: Cell { x: end + 9px; width: parent.width - self.x - 10px - Col.scrollbar; height: 100%; right: true; text: root.totals.part-vat; font-weight: 700; }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px + Col.scrollbar;
+                spacing: root.narrow ? 8px : 10px;
+                if root.shown(0): Rectangle { min-width: 40px; preferred-width: root.wide(0); max-width: root.wide(0); }
+                if root.shown(1): Rectangle { horizontal-stretch: 2; min-width: 40px; preferred-width: max(40px, root.wide(1)); max-width: Col.w[1] > 0px ? root.wide(1) : root.narrow ? 44px : 10000px; }
+                if root.shown(2): Rectangle { min-width: 40px; preferred-width: root.wide(2); max-width: root.wide(2); }
+                Rectangle { horizontal-stretch: 3; min-width: 40px; preferred-width: 40px; }
+                if root.shown(4): Rectangle { min-width: 40px; preferred-width: root.wide(4); max-width: root.wide(4); }
+                if root.shown(8): Rectangle { min-width: 40px; preferred-width: root.wide(8); max-width: root.wide(8); }
+                if root.shown(11): Rectangle { min-width: 40px; preferred-width: root.wide(11); max-width: root.wide(11); }
+                if root.shown(5): Cell { min-width: 40px; preferred-width: root.wide(5); max-width: root.wide(5); right: true; text: root.totals.net; font-weight: 600; color: Tone.ink(root.income ? 1 : 2); }
+                if root.shown(6): Cell { min-width: 40px; preferred-width: root.wide(6); max-width: root.wide(6); right: true; text: root.totals.vat; font-weight: 600; }
+                if root.parts != 0: Cell { min-width: 40px; preferred-width: root.wide(9); max-width: root.wide(9); right: true; text: root.totals.part; font-weight: 700; }
+                if root.parts == 1: Cell { min-width: 40px; preferred-width: root.wide(10); max-width: root.wide(10); right: true; text: root.totals.part-vat; font-weight: 700; }
+                if root.parts == 0 && root.shown(7): Cell { min-width: 40px; preferred-width: root.wide(7); max-width: root.wide(7); right: true; text: root.totals.gross; font-weight: 600; }
+            }
+            Cell {
+                x: 10px;
+                width: parent.width - 20px - Col.scrollbar - root.room(5) - root.room(6) - (root.parts == 0 ? root.room(7) : root.room(9)) - (root.parts == 1 ? root.room(10) : 0px);
+                height: 100%;
+                text: root.totals.label;
+                font-weight: 600;
+            }
+        }
+    }
+    if root.pickable: ColumnsButton { x: parent.width - 26px; y: 5px; clicked(x) => { root.choose(x); } }
+    // Χωρίς μέγεθος: ανοίγει μόνο με show(), από την κεφαλίδα.
+    columns-menu := ContextMenuArea {
+        x: 0px; y: 0px; width: 0px; height: 0px;
+        Menu {
+            for c in [{ i: 0, t: "Ημερομηνία" }, { i: 1, t: "Τύπος" }, { i: 2, t: "Σειρά / Α/Α" }, { i: 4, t: "ΑΦΜ" }, { i: 8, t: "Κατάσταση" }, { i: 11, t: "Τρόπος πληρωμής" }, { i: 5, t: "Καθαρή αξία" }, { i: 6, t: "ΦΠΑ" }, { i: 7, t: "Σύνολο" }]: MenuItem {
+                title: c.t;
+                checkable: true;
+                checked: Col.shown[c.i];
+                activated => { Col.shown[c.i] = !Col.shown[c.i]; Col.shown-set(Col.shown); if (c.i == 11) { root.sorted(); } }
+            }
         }
     }
     if root.rows.length == 0: Text { text: root.empty-text; opacity: 0.7; }
