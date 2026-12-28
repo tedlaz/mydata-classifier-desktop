@@ -325,6 +325,17 @@ export component DocTable inherits Card {
     if root.rows.length == 0: Text { text: root.empty-text; opacity: 0.7; }
 }
 
+// Ο τίτλος της οθόνης, πρώτος στη γραμμή με τα φίλτρα της.
+export component PageTitle inherits HorizontalLayout {
+    in property <string> text;
+    in property <int> tone;
+    horizontal-stretch: 0;
+    spacing: 10px;
+    padding-right: 4px;
+    Rectangle { width: 5px; border-radius: 2px; background: Tone.ink(root.tone); }
+    Text { text: root.text; font-size: 20px; font-weight: 600; vertical-alignment: center; }
+}
+
 export component FormRow inherits VerticalLayout {
     in property <string> label;
     spacing: 4px;

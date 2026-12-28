@@ -2776,6 +2776,14 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
         st.borrow().windows.iter().for_each(|w| w.set_fetch_on_open(on));
     });
 
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
+    ui.set_show_preview(layout()["show-preview"].as_bool().unwrap_or(true));
+    let st = state.clone();
+    ui.on_show_preview_set(move |on| {
+        write_layout("show-preview", on.into());
+        st.borrow().windows.iter().for_each(|w| w.set_show_preview(on));
+    });
+
     let (weak, st) = (ui.as_weak(), state.clone());
     ui.on_startup(move || {
         let ui = weak.unwrap();

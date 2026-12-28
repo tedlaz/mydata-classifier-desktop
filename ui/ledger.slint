@@ -1,5 +1,5 @@
 import { Button, ComboBox, LineEdit, ListView, Palette, Switch } from "std-widgets.slint";
-import { Card, Cell, Chip, Col, FormRow, FillButton, Tone, Totals, Value } from "common.slint";
+import { Card, Cell, Chip, Col, FormRow, FillButton, PageTitle, Tone, Totals, Value } from "common.slint";
 import { DateField } from "date.slint";
 
 // tone: 1 έσοδο, 2 έξοδο, 9 είσπραξη ή πληρωμή, 0 μεταφορά. side: 1 μας οφείλει, 2 οφείλουμε, 0 μηδέν.
@@ -366,6 +366,8 @@ component SortHead inherits Rectangle {
 }
 
 export component PartiesPage inherits VerticalLayout {
+    // Κενός: δεν χωράει δίπλα στα φίλτρα.
+    in property <string> title;
     in property <bool> customers;
     in property <bool> narrow;
     in property <bool> show-place;
@@ -420,6 +422,7 @@ export component PartiesPage inherits VerticalLayout {
     spacing: 10px;
     HorizontalLayout {
         spacing: 8px;
+        if root.title != "": PageTitle { text: root.title; tone: root.customers ? 1 : 2; }
         LineEdit { horizontal-stretch: 1; accessible-label: "Αναζήτηση"; placeholder-text: "Αναζήτηση: επωνυμία, ΑΦΜ"; text <=> root.search; edited => { root.changed(); } }
         if root.customers: ComboBox { width: 160px; accessible-label: "Είδος πελάτη"; model: ["Όλα τα είδη", "Λιανικής", "Εσωτερικού", "Ενδοκοινοτικοί", "Εξωτερικού"]; current-index <=> root.customer-place; selected => { root.changed(); } }
         if !root.customers: ComboBox { width: 160px; accessible-label: "Είδος προμηθευτή"; model: ["Όλα τα είδη", "Εσωτερικού", "Ενδοκοινοτικοί", "Εξωτερικού"]; current-index <=> root.supplier-place; selected => { root.changed(); } }

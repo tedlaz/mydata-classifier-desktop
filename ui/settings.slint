@@ -60,6 +60,8 @@ export component SettingsPage inherits ScrollView {
     in-out property <int> zoom;
     in-out property <bool> fetch-on-open;
     callback fetch-on-open-set(bool);
+    in-out property <bool> show-preview;
+    callback show-preview-set(bool);
     // 1 νέα εταιρεία, 2 επεξεργασία, 6 διαγραφή, 10 αλλαγή κωδικού, 11 κωδικοί Μητρώου ΑΑΔΕ
     callback open-dialog(int);
     callback choose-database(bool);
@@ -162,6 +164,11 @@ export component SettingsPage inherits ScrollView {
                 title: "Μέγεθος γραμμάτων";
                 note: "Αυτόματο: ανάλογα με την ανάλυση της οθόνης.";
                 ComboBox { width: 150px; accessible-label: "Μέγεθος γραμμάτων"; model: root.zooms; current-index <=> root.zoom; selected => { root.zoomed(self.current-index); } }
+            }
+            Setting {
+                title: "Προεπισκόπηση παραστατικού";
+                note: "Κάτω από τα βιβλία εσόδων και εξόδων. Χωρίς αυτήν, το παραστατικό ανοίγει με διπλό κλικ ή Enter.";
+                Switch { accessible-label: "Προεπισκόπηση παραστατικού"; checked <=> root.show-preview; toggled => { root.show-preview-set(self.checked); } }
             }
         }
 

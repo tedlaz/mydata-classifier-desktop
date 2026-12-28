@@ -1,0 +1,60 @@
+import { AboutSlint, Button, ScrollView } from "std-widgets.slint";
+import { Card, Tone, Value } from "common.slint";
+
+component Line inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> text;
+    spacing: 12px;
+    Text { width: 110px; text: root.label; opacity: 0.7; }
+    Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: root.text; wrap: word-wrap; }
+}
+
+export component AboutPage inherits ScrollView {
+    in property <string> version;
+    callback link-failed(string);
+
+    property <string> home: "https://github.com/tedlaz/mydata-classifier-desktop";
+    function open(url: string) { if (!Platform.open-url(url)) { root.link-failed(url); } }
+
+    content-width: self.visible-width;
+    content-height: max(self.visible-height, page.preferred-height);
+    page := VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: min(root.visible-width - 14px, 700px);
+        alignment: start;
+        Card {
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                HorizontalLayout {
+                    spacing: 16px;
+                    Image { width: 64px; height: 64px; source: @image-url("icon.png"); }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 4px;
+                        Text { text: "myDATA Desktop"; font-size: 22px; font-weight: 700; }
+                        Value { text: "Έκδοση " + root.version; font-size: 15px; font-weight: 600; color: Tone.ink(3); accessible-label: "Έκδοση"; }
+                    }
+                }
+                Text { min-width: 0px; preferred-width: 0px; wrap: word-wrap; text: "Βιβλία εσόδων και εξόδων, υπόλοιπα συναλλασσομένων και δήλωση ΦΠΑ από τα παραστατικά του myDATA. Μόνο διαβάζει από το myDATA, δεν στέλνει τίποτα."; }
+                Rectangle { height: 1px; background: Tone.line; }
+                Line { label: "Δημιουργοί"; text: "Ted Lazaros και Claude (Anthropic)"; }
+                Line { label: "Copyright"; text: "© 2026 Ted Lazaros"; }
+                Line { label: "Άδεια"; text: "GNU GPL 3.0 ή νεότερη. Ελεύθερο λογισμικό, χωρίς καμία εγγύηση."; }
+                Line { label: "Βάση"; text: "Κοινή με την web εφαρμογή mydata-classifier."; }
+                Line { label: "Σημείωση"; text: "Δεν είναι εφαρμογή της ΑΑΔΕ."; }
+                Rectangle { height: 1px; background: Tone.line; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Button { text: "Νέες εκδόσεις"; clicked => { root.open(root.home + "/releases"); } }
+                    Button { text: "Κώδικας"; clicked => { root.open(root.home); } }
+                    Button { text: "Άδεια χρήσης"; clicked => { root.open(root.home + "/blob/master/LICENSE"); } }
+                }
+                HorizontalLayout { alignment: start; AboutSlint { width: 180px; } }
+            }
+        }
+    }
+}

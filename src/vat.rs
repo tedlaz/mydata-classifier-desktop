@@ -144,7 +144,12 @@ fn vies(vat: &str, country: &str) -> Result<Option<String>> {
     if name.is_empty() && json["userError"].as_str().is_some_and(|e| !["VALID", "INVALID"].contains(&e)) {
         return Err(failed(json["userError"].as_str().unwrap_or_default().into())); // π.χ. MS_UNAVAILABLE
     }
-    Ok((!name.is_empty() && name != "---").then(|| name.to_string()))
+    Ok(vies_name(name))
+}
+
+/// Σκέτος διακριτικός τίτλος («||τίτλος») δεν είναι επωνυμία.
+fn vies_name(name: &str) -> Option<String> {
+    (!["", "---"].contains(&name.split("||").next().unwrap_or_default().trim())).then(|| name.to_string())
 }
 
 /// SOAP 1.2, όπως στο gsis.py του mydata-classifier.
@@ -158,7 +163,7 @@ xmlns:ns2=\"http://rgwspublic2/RgWsPublic2Service\" xmlns:ns3=\"http://rgwspubli
 <env:Header><ns1:Security><ns1:UsernameToken><ns1:Username>{}</ns1:Username><ns1:Password>{}</ns1:Password></ns1:UsernameToken></ns1:Security></env:Header>\
 <env:Body><ns2:rgWsPublic2AfmMethod><ns2:INPUT_REC><ns3:afm_called_by/><ns3:afm_called_for>{}</ns3:afm_called_for></ns2:INPUT_REC></ns2:rgWsPublic2AfmMethod></env:Body>\
 </env:Envelope>",
-        esc(user), esc(password), esc(vat)
+        esc(user), esc(password), esc(vat.trim_start_matches(|c: char| c.is_ascii_alphabetic())) // «EL094019245»
     )
 }
 
@@ -194,8 +199,15 @@ fn registry_name(xml: &str) -> std::result::Result<String, Refused> {
     if name.is_empty() { Err(Refused { message: "Το Μητρώο ΑΑΔΕ δεν έδωσε επωνυμία.".into(), stop: false }) } else { Ok(name) }
 }
 
-/// Η επίσημη επωνυμία ενός ΑΦΜ.
+/// Η επίσημη επωνυμία ενός ΑΦΜ: πρώτα από το VIES και, μόνο αν δεν τη δώσει, από το Μητρώο.
 pub fn lookup(vat: &str, place: &Place, codes: Option<&Codes>) -> Result<String> {
+    lookup_in(vat, place, codes, vies, registry)
+}
+
+type Vies = fn(&str, &str) -> Result<Option<String>>;
+type Registry = fn(&str, &Codes) -> std::result::Result<String, Refused>;
+
+fn lookup_in(vat: &str, place: &Place, codes: Option<&Codes>, vies: Vies, registry: Registry) -> Result<String> {
     let country = place.vies().ok_or("Αναζήτηση γίνεται μόνο για ΑΦΜ χωρών της ΕΕ.")?;
     let found = vies(vat, country);
     if let Ok(Some(name)) = &found {
@@ -211,9 +223,13 @@ pub fn lookup(vat: &str, place: &Place, codes: Option<&Codes>) -> Result<String>
     }.into())
 }
 
-/// Επωνυμίες για όσα λείπουν (το myDATA δεν δίνει των ελληνικών ΑΦΜ). Βοηθητικό: ό,τι δεν βρεθεί απλώς λείπει, και
+/// Επωνυμίες για όσα λείπουν, με την ίδια σειρά (το myDATA δεν δίνει των ελληνικών ΑΦΜ). Βοηθητικό: ό,τι δεν βρεθεί απλώς λείπει, και
 /// μόνο πρόβλημα με τους κωδικούς ή την υπηρεσία της ΑΑΔΕ επιστρέφεται ως μήνυμα.
 pub fn names(missing: &[(String, Place)], codes: Option<&Codes>) -> (Vec<(String, String)>, Option<String>) {
+    names_in(missing, codes, vies, registry)
+}
+
+fn names_in(missing: &[(String, Place)], codes: Option<&Codes>, vies: Vies, registry: Registry) -> (Vec<(String, String)>, Option<String>) {
     let find = |(vat, place): &(String, Place)| Some((vat.clone(), vies(vat, place.vies()?).ok()??));
     let mut found: Vec<(String, String)> = std::thread::scope(|s| {
         let workers: Vec<_> = missing
@@ -291,6 +307,23 @@ mod tests {
         let doc = Document::parse(&sent).unwrap();
         let get = |tag: &str| doc.descendants().find(|n| n.tag_name().name() == tag).unwrap().text().unwrap().to_string();
         assert_eq!((get("Username"), get("Password"), get("afm_called_for")), ("u&".into(), "<p>".into(), "094019245".into()));
+    }
+
+    #[test]
+    fn vies_first_then_registry() {
+        // 1: το ξέρει το VIES. 2: δεν το ξέρει. 3: το VIES δεν απαντά. Για το 1 το Μητρώο δεν πρέπει να ερωτηθεί ποτέ.
+        let vies: Vies = |vat, _| match vat { "1" => Ok(Some("VIES||Τ".into())), "2" | "IE2" => Ok(None), _ => Err("κάτω".into()) };
+        let registry: Registry = |vat, _| if ["2", "3"].contains(&vat) { Ok("ΑΑΔΕ".into()) } else { panic!("Μητρώο για {vat}") };
+        let codes = ("u".to_string(), "p".to_string());
+        let one = |vat: &str, place: Place, codes| lookup_in(vat, &place, codes, vies, registry);
+        assert_eq!(["1", "2", "3"].map(|v| one(v, Place::Domestic, Some(&codes)).unwrap()), ["VIES", "ΑΑΔΕ", "ΑΑΔΕ"]);
+        assert!(one("2", Place::Domestic, None).is_err() && one("IE2", Place::Eu("IE".into()), Some(&codes)).is_err());
+        let missing = [("1".to_string(), Place::Domestic), ("2".into(), Place::Domestic), ("3".into(), Place::Domestic), ("IE2".into(), Place::Eu("IE".into()))];
+        let own = |v: &str, n: &str| (v.to_string(), n.to_string());
+        assert_eq!(names_in(&missing, Some(&codes), vies, registry), (vec![own("1", "VIES||Τ"), own("2", "ΑΑΔΕ"), own("3", "ΑΑΔΕ")], None));
+        assert_eq!(names_in(&missing, None, vies, registry), (vec![own("1", "VIES||Τ")], None));
+        assert!(vies_name("||Τ").is_none() && vies_name("---").is_none() && vies_name("Α||").is_some());
+        assert!(envelope("EL094019245", &codes).contains(">094019245<"));
     }
 
     /// `cargo test vies_live -- --ignored`: δημόσιο ΑΦΜ (ΟΤΕ), χωρίς κωδικούς.

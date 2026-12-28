@@ -1,5 +1,5 @@
 import { Button, ComboBox, LineEdit, Palette, ScrollView, Switch } from "std-widgets.slint";
-import { Chip, Card, Cell, Col, Tone, FillButton } from "common.slint";
+import { Chip, Card, Cell, Col, Tone, FillButton, PageTitle } from "common.slint";
 
 // `cells`: ποσά με τη σειρά των στηλών. `period` −1 = γραμμή συνόλων, δεν ανοίγει.
 export struct YearRow { label: string, kind: string, income: bool, cells: [string], period: int, current: bool, negative: bool }
@@ -185,6 +185,8 @@ component E3View inherits ScrollView {
 }
 
 export component YearPage inherits VerticalLayout {
+    // Κενός: δεν χωράει δίπλα στα φίλτρα.
+    in property <string> title;
     in property <[string]> years;
     in-out property <int> year;
     in-out property <bool> quarterly;
@@ -208,6 +210,7 @@ export component YearPage inherits VerticalLayout {
     spacing: 10px;
     HorizontalLayout {
         spacing: 8px;
+        if root.title != "": PageTitle { text: root.title; tone: 4; }
         ComboBox { width: 100px; accessible-label: "Έτος"; model: root.years; current-index <=> root.year; selected => { root.changed(); } }
         FillButton { text: "Ανά μήνα"; primary: root.tab == 0 && !root.quarterly; clicked => { root.tab = 0; root.quarterly = false; root.changed(); } }
         FillButton { text: "Ανά τρίμηνο"; primary: root.tab == 0 && root.quarterly; clicked => { root.tab = 0; root.quarterly = true; root.changed(); } }
@@ -462,6 +465,8 @@ component AgreementTable inherits Card {
 }
 
 export component VatPage inherits VerticalLayout {
+    // Κενός: δεν χωράει δίπλα στα φίλτρα.
+    in property <string> title;
     in property <[string]> years;
     in-out property <int> year;
     in property <[string]> periods;
@@ -492,17 +497,18 @@ export component VatPage inherits VerticalLayout {
     spacing: 10px;
     HorizontalLayout {
         spacing: 6px;
-        ComboBox { width: 100px; accessible-label: "Έτος"; model: root.years; current-index <=> root.year; selected => { root.moved(); } }
-        ComboBox { width: 130px; accessible-label: "Περίοδος"; model: root.periods; current-index <=> root.period; selected => { root.moved(); } }
-        Rectangle { width: 6px; }
-        FillButton { text: "Έντυπο Φ2"; primary: root.tab == 0; clicked => { root.tab = 0; } }
-        FillButton { text: "Συμφωνία Φ2"; primary: root.tab == 1; clicked => { root.tab = 1; } }
+        if root.title != "": PageTitle { text: root.title; tone: 3; }
+        ComboBox { width: root.narrow ? 84px : 100px; accessible-label: "Έτος"; model: root.years; current-index <=> root.year; selected => { root.moved(); } }
+        ComboBox { width: root.narrow ? 122px : 130px; accessible-label: "Περίοδος"; model: root.periods; current-index <=> root.period; selected => { root.moved(); } }
+        Rectangle { width: root.narrow ? 0px : 6px; }
+        FillButton { text: root.narrow ? "Έντυπο" : "Έντυπο Φ2"; primary: root.tab == 0; clicked => { root.tab = 0; } }
+        FillButton { text: root.narrow ? "Συμφωνία" : "Συμφωνία Φ2"; primary: root.tab == 1; clicked => { root.tab = 1; } }
         Rectangle { horizontal-stretch: 1; }
         if root.tab == 1: Text { text: root.range; vertical-alignment: center; horizontal-stretch: 0; }
         if root.tab == 0: Text { text: root.narrow ? "401" : "401 πιστωτικό προηγ."; min-width: 28px; overflow: elide; vertical-alignment: center; horizontal-stretch: 0; }
-        if root.tab == 0: LineEdit { width: 120px; accessible-label: "Κωδικός 401, πιστωτικό προηγούμενης περιόδου, κενό για αυτόματα"; placeholder-text: "αυτ. " + root.auto-credit; text <=> root.credit; edited => { root.changed(); } }
+        if root.tab == 0: LineEdit { width: root.narrow ? 90px : 120px; accessible-label: "Κωδικός 401, πιστωτικό προηγούμενης περιόδου, κενό για αυτόματα"; placeholder-text: (root.narrow ? "" : "αυτ. ") + root.auto-credit; text <=> root.credit; edited => { root.changed(); } }
         if root.tab == 0: Text { text: root.narrow ? "483" : "483 χρεωστικό ≤30 €"; min-width: 28px; overflow: elide; vertical-alignment: center; horizontal-stretch: 0; }
-        if root.tab == 0: LineEdit { width: 110px; accessible-label: "Κωδικός 483, χρεωστικό έως 30 ευρώ, κενό για αυτόματα"; placeholder-text: "αυτ. " + root.auto-debit; text <=> root.debit; edited => { root.changed(); } }
+        if root.tab == 0: LineEdit { width: root.narrow ? 74px : 110px; accessible-label: "Κωδικός 483, χρεωστικό έως 30 ευρώ, κενό για αυτόματα"; placeholder-text: (root.narrow ? "" : "αυτ. ") + root.auto-debit; text <=> root.debit; edited => { root.changed(); } }
         FillButton { tone: 8; label: "Αποθήκευση σε PDF"; clicked => { root.save(); } }
     }
     if root.tab == 1: scroll := ScrollView {
