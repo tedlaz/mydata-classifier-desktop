@@ -762,7 +762,7 @@ fn open_document(shared: &Shared, company: i64, mark: &str) -> Result<(), String
         w.set_heading(format!("MARK {mark}").into());
         w.set_problem(NO_XML.into());
     } else {
-        let mut p = document::paper(&d.xml, &d.cls_json, own, |vat| db::party_name(&state.conn, vat))?;
+        let mut p = document::paper_split(&d.xml, &d.cls_json, own, |vat| db::party_name(&state.conn, vat), " · ")?;
         declared = p.payments.clone();
         if let Some(code) = &chosen {
             document::choose_method(&mut p, code);
@@ -1198,7 +1198,7 @@ fn side(balance: i64) -> i32 {
     match balance { 0 => 0, 1.. => 1, _ => 2 }
 }
 
-/// Οι κινήσεις ενός έτους, με το υπόλοιπο των προηγούμενων ετών στην πρώτη γραμμή. Υπόλοιπο: στο τέλος του έτους.
+/// Οι κινήσεις ενός έτους με σειρά ημερομηνίας, το υπόλοιπο των προηγούμενων ετών, και το υπόλοιπο στο τέλος του έτους.
 fn ledger_year(all: &[ledger::Entry], year: Option<i32>) -> (Option<i64>, Vec<ledger::Entry>, i64) {
     let before = all.iter().rfind(|e| year.is_some_and(|y| e.date.year() < y)).map(|e| e.balance);
     let shown: Vec<_> = all.iter().filter(|e| year.is_none_or(|y| e.date.year() == y)).cloned().collect();
@@ -1293,8 +1293,9 @@ fn open_party(shared: &Shared, company: i64, vat: &str) -> Result<(), String> {
         w.set_balance(cents(balance));
         w.set_side(side(balance));
         let opening = before.map(|b| LedgerRow { what: "Από μεταφορά".into(), balance: cents(b), side: side(b), ..Default::default() });
-        w.set_rows(model(opening.into_iter().chain(rows.iter().map(ledger_row)).collect()));
-        let rows: Vec<_> = before.map(|_| None).into_iter().chain(rows.into_iter().map(Some)).collect();
+        // Νεότερα πρώτα, όπως στα βιβλία· το «από μεταφορά» είναι το παλαιότερο.
+        w.set_rows(model(rows.iter().rev().map(ledger_row).chain(opening).collect()));
+        let rows: Vec<_> = rows.into_iter().rev().map(Some).chain(before.map(|_| None)).collect();
         let same = |e: &ledger::Entry| match (&e.source, &kept) {
             (ledger::Source::Payment(a), Some(ledger::Source::Payment(b))) => a.id == b.id,
             (a, Some(b)) => a == b,
@@ -2826,7 +2827,7 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
     ui.on_vacuum(move || {
         let ui = weak.unwrap();
         let mb = |bytes: u64| format!("{:.1} MB", bytes as f64 / 1048576.0).replace('.', ",");
-        match db::vacuum(&st.borrow().conn) {
+        match db::compress(&st.borrow().conn) {
             Ok((before, after)) => say(&ui, &format!("Η βάση συμπιέστηκε: {} → {}.", mb(before), mb(after)), false),
             Err(e) => say(&ui, &format!("Η συμπίεση δεν έγινε ({e}). Δοκίμασε ξανά σε λίγο."), true),
         }
@@ -3044,30 +3045,31 @@ mod tests {
         let w = shared.borrow().parties[0].1.clone_strong();
         let shown = || w.get_rows().iter().map(|r| [r.debit, r.credit, r.balance].map(String::from)).collect::<Vec<_>>();
         let pick = |i| { w.set_selected(i); w.invoke_picked(); };
-        assert_eq!(shown(), [["0,00", "124,00", "-124,00"], ["0,00", "124,00", "-248,00"]]);
+        assert_eq!(shown(), [["0,00", "124,00", "-248,00"], ["0,00", "124,00", "-124,00"]]);
 
         // Το δεύτερο πληρώθηκε με κάρτα (POS, έβδομος στη λίστα)· η επιλογή μένει στη γραμμή.
-        pick(1);
+        pick(0);
         w.invoke_set_method(7);
-        assert_eq!(shown(), [["0,00", "124,00", "-124,00"], ["124,00", "124,00", "-124,00"]]);
-        assert_eq!((w.get_selected(), w.get_selected_kind(), w.get_method()), (1, 1, 7));
-        assert!(w.get_rows().row_data(1).unwrap().method.ends_with('*'));
+        assert_eq!(shown(), [["124,00", "124,00", "-124,00"], ["0,00", "124,00", "-124,00"]]);
+        assert_eq!((w.get_selected(), w.get_selected_kind(), w.get_method()), (0, 1, 7));
+        assert!(w.get_rows().row_data(0).unwrap().method.ends_with('*'));
 
         w.set_year(1); // 2026
         w.invoke_changed();
-        assert_eq!(shown(), [["", "", "-124,00"], ["124,00", "124,00", "-124,00"]]);
-        assert_eq!(w.get_rows().row_data(0).unwrap().what, "Από μεταφορά");
+        assert_eq!(shown(), [["124,00", "124,00", "-124,00"], ["", "", "-124,00"]]);
+        assert_eq!(w.get_rows().row_data(1).unwrap().what, "Από μεταφορά");
 
         // Πληρωμή για το επιλεγμένο του 2025: προτείνει το ανοιχτό ποσό.
         w.set_year(0);
         w.invoke_changed();
-        pick(0);
+        pick(1);
         w.invoke_edit_payment(2);
         let form = w.get_form();
         assert_eq!((form.amount.as_str(), form.linked, form.incoming), ("124,00", true, false));
         w.invoke_save_payment();
         assert_eq!((w.get_form_open(), w.get_balance().as_str(), w.get_side()), (false, "0,00", 0));
-        pick(0);
+        pick(2); // πρώτη η σημερινή πληρωμή
+        assert_eq!(w.get_selected_kind(), 1);
         w.invoke_edit_payment(2);
         assert_eq!(w.get_form().amount, ""); // καλύφθηκε
         w.invoke_save_payment();

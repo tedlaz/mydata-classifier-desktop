@@ -1,6 +1,7 @@
 import { Button, ComboBox, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Card, Chip, Col, FillButton, Tone, DocTable, Row, Totals, Value } from "common.slint";
-import { Paper, PaperView } from "paper.slint";
+import { Paper } from "paper.slint";
+import { DensePaper } from "dense.slint";
 
 // depth 0: επικεφαλίδα ομάδας, −1: τίτλος πάνω από ομάδες. tone: χρώμα της ομάδας. diff: διαφέρει από το αντίστοιχο
 // του δίπλα παραστατικού.
@@ -146,7 +147,7 @@ export component DocWindow inherits Window {
             ComboBox { width: 250px; accessible-label: "Τρόπος πληρωμής"; model: root.methods; current-index <=> root.method; selected => { root.set-method(self.current-index); } }
         }
         if root.tab == 0 && root.problem != "": Card { vertical-stretch: 1; Text { text: root.problem; } }
-        if root.tab == 0 && root.problem == "": PaperView { vertical-stretch: 1; paper: root.paper; income: root.income; state: root.state; state-tone: root.state-tone; open-party(vat) => { root.open-party(vat); } }
+        if root.tab == 0 && root.problem == "": DensePaper { vertical-stretch: 1; paper: root.paper; income: root.income; state: root.state; state-tone: root.state-tone; open-party(vat) => { root.open-party(vat); } }
         if root.tab == 1: NodeList { vertical-stretch: 1; nodes: root.nodes; }
         if root.tab >= 2: VerticalLayout {
             vertical-stretch: 1;

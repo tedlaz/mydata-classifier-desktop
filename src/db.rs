@@ -141,10 +141,18 @@ pub fn path(conn: &Connection) -> PathBuf {
 }
 
 /// Μόνο η προεπιλεγμένη βάση είναι σίγουρα δική μας. Κάθε άλλη μπορεί να την έχει ανοιχτή το mydata-classifier, που
-/// κρατά τα λεξικά συμπίεσης στη μνήμη του: εκεί δεν φτιάχνουμε ούτε σβήνουμε λεξικό.
+/// κρατά τα λεξικά συμπίεσης στη μνήμη του: εκεί δεν σβήνουμε λεξικό.
 fn own(conn: &Connection) -> bool {
     let path = path(conn);
     std::env::var_os("MYDATA_DATA_DIR").is_none() && (path.as_os_str().is_empty() || same_file(&path, &default_path()))
+}
+
+/// Νέο λεξικό μπαίνει όπου δεν μπορεί να είναι ανοιχτό το mydata-classifier: εκείνο ανοίγει μόνο αρχείο με όνομα
+/// mydata.db και δεν θα διάβαζε όσα γράφονταν με λεξικό που δεν ξέρει.
+fn may_train(conn: &Connection) -> bool {
+    let named = |p: PathBuf| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("mydata.db"));
+    let file = path(conn);
+    own(conn) || !(named(file.canonicalize().unwrap_or_default()) || named(file))
 }
 
 fn init(conn: &Connection) -> Result<()> {
@@ -160,16 +168,9 @@ fn init(conn: &Connection) -> Result<()> {
 
 /// Οι z()/unz() της σύνδεσης, με τα λεξικά που έχει τώρα η βάση.
 fn load_codec(conn: &Connection) -> Result<()> {
-    let mut codec = Codec::default();
-    let mut stmt = conn.prepare("SELECT dict FROM zdicts ORDER BY rowid").map_err(sql)?;
-    for dict in stmt.query_map([], |r| r.get::<_, Vec<u8>>(0)).map_err(sql)? {
-        let dict = dict.map_err(sql)?;
-        let id = zstd::zstd_safe::get_dict_id_from_dict(&dict).ok_or("Άκυρο λεξικό zstd στη βάση.")?.get();
-        codec.active = Some(id);
-        codec.dicts.insert(id, dict);
-    }
+    let dicts = conn.prepare("SELECT dict FROM zdicts ORDER BY rowid").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).map_err(sql)?;
     // z()/unz() όπως στο db.py.
-    let codec = Arc::new(codec);
+    let codec = Arc::new(Codec::new(dicts).map_err(|e| e.to_string())?);
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     let fail = |e: std::io::Error| rusqlite::Error::UserFunctionError(Box::new(e));
     let c = codec.clone();
@@ -185,6 +186,7 @@ fn load_codec(conn: &Connection) -> Result<()> {
 const XML_COLUMNS: [(&str, &str); 3] = [("documents", "raw_xml"), ("documents", "cls_xml"), ("mydata_archive", "xml")];
 
 /// Άνοιγμα από τον χρήστη ή στην εκκίνηση: η προεπιλεγμένη βάση φτιάχνεται αν λείπει, και συμπιέζεται όπως στο init_db του web.
+/// Αν η συμπίεση δεν γίνεται τώρα (μόνο για ανάγνωση, κλειδωμένη, γεμάτος δίσκος), η βάση ανοίγει όπως είναι.
 pub fn open_squeezed(path: &Path) -> Result<Connection> {
     let conn = if path == default_path() && blank(path) {
         std::fs::create_dir_all(data_dir()).map_err(|e| format!("{}: {e}", data_dir().display()))?;
@@ -192,55 +194,68 @@ pub fn open_squeezed(path: &Path) -> Result<Connection> {
     } else {
         open(path)?
     };
-    if own(&conn) {
-        squeeze(&conn)?;
+    if may_train(&conn) && squeeze(&conn, true, false).is_ok_and(|changed| changed > 0) {
+        let _ = vacuum(&conn); // αλλιώς το αρχείο δεν μικραίνει
     }
     Ok(conn)
 }
 
 /// Μεταφορά του _zstd_migrate: XML που είναι ακόμα κείμενο → BLOB· με ≥1000 XML χωρίς λεξικό, εκπαίδευση από δείγμα
 /// 2000· και ό,τι είναι ακόμα zlib → zstd. Τα λεξικά μόνο προστίθενται, τα παλιά BLOB τα χρειάζονται.
-fn squeeze(conn: &Connection) -> Result<()> {
-    let tx = conn.unchecked_transaction().map_err(sql)?;
+/// Με `all` ξαναγράφονται και όσα είναι ήδη zstd (του web είναι σε χαμηλότερο επίπεδο). Επιστρέφει πόσα γράφτηκαν.
+fn squeeze(conn: &Connection, train: bool, all: bool) -> Result<usize> {
+    let done = conn.unchecked_transaction().map_err(sql).and_then(|tx| {
+        let changed = squeeze_in(&tx, train, all)?;
+        tx.commit().map_err(sql)?;
+        Ok(changed)
+    });
+    if done.is_err() {
+        load_codec(conn)?; // το λεξικό δεν γράφτηκε: όχι BLOB που το χρειάζονται
+    }
+    done
+}
+
+fn squeeze_in(tx: &Connection, train: bool, all: bool) -> Result<usize> {
     let mut changed = 0;
     for (t, c) in XML_COLUMNS {
         changed += tx.execute(&format!("UPDATE {t} SET {c} = z({c}) WHERE typeof({c}) = 'text' AND {c} <> ''"), []).map_err(sql)?;
     }
     let trained = tx.query_row("SELECT COUNT(*) FROM zdicts", [], |r| r.get::<_, i64>(0)).map_err(sql)? > 0;
     let mut ready = trained;
-    if !trained {
-        let all = XML_COLUMNS.map(|(t, c)| format!("SELECT {c} AS x FROM {t} WHERE typeof({c}) = 'blob'")).join(" UNION ALL ");
+    if !trained && train {
+        let blobs = XML_COLUMNS.map(|(t, c)| format!("SELECT {c} AS x FROM {t} WHERE typeof({c}) = 'blob'")).join(" UNION ALL ");
         let sample: Vec<String> = tx
-            .prepare(&format!("SELECT unz(x) FROM ({all}) ORDER BY random() LIMIT 2000"))
+            .prepare(&format!("SELECT unz(x) FROM ({blobs}) ORDER BY random() LIMIT 2000"))
             .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
             .map_err(sql)?;
         if sample.len() >= 1000 {
             let dict = codec::train(&sample).map_err(|e| format!("Το λεξικό συμπίεσης δεν φτιάχτηκε: {e}"))?;
             let id = zstd::zstd_safe::get_dict_id_from_dict(&dict).ok_or("Άκυρο λεξικό zstd.")?.get();
             tx.execute("INSERT INTO zdicts (id, dict) VALUES (?, ?)", params![id, dict]).map_err(sql)?;
-            load_codec(&tx)?;
+            load_codec(tx)?;
             ready = true;
         }
     }
     if ready {
+        let old = |c: &str| if all { String::new() } else { format!(" AND substr({c}, 1, 4) <> x'28b52ffd'") };
         for (t, c) in XML_COLUMNS {
-            let q = format!("UPDATE {t} SET {c} = z(unz({c})) WHERE typeof({c}) = 'blob' AND substr({c}, 1, 4) <> x'28b52ffd'");
+            let q = format!("UPDATE {t} SET {c} = z(unz({c})) WHERE typeof({c}) = 'blob'{}", old(c));
             changed += tx.execute(&q, []).map_err(sql)?;
         }
     }
-    let saved = tx.commit().map_err(sql);
-    if saved.is_err() {
-        load_codec(conn)?; // το λεξικό δεν γράφτηκε: όχι BLOB που το χρειάζονται
-    }
-    saved?;
-    if changed > 0 {
-        vacuum(conn)?; // αλλιώς το αρχείο δεν μικραίνει
-    }
-    Ok(())
+    Ok(changed)
 }
 
-/// «Συμπίεση βάσης» του web: η SQLite δεν μικραίνει το αρχείο μόνη της. Μέγεθος πριν και μετά.
-pub fn vacuum(conn: &Connection) -> Result<(u64, u64)> {
+/// «Συμπίεση βάσης»: όλα τα XML ξανά, και VACUUM όπως στο web. Μέγεθος πριν και μετά.
+pub fn compress(conn: &Connection) -> Result<(u64, u64)> {
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").map_err(sql)?;
+    let before = std::fs::metadata(path(conn)).map_or(0, |m| m.len());
+    squeeze(conn, may_train(conn), true)?;
+    Ok((before, vacuum(conn)?.1))
+}
+
+/// Η SQLite δεν μικραίνει το αρχείο μόνη της. Μέγεθος πριν και μετά.
+fn vacuum(conn: &Connection) -> Result<(u64, u64)> {
     let size = || std::fs::metadata(path(conn)).map(|m| m.len()).unwrap_or(0);
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").map_err(sql)?;
     let before = size();
@@ -597,7 +612,7 @@ pub fn delete_company(conn: &Connection, id: i64) -> Result<()> {
 /// Μετά τη διαγραφή: νέο λεξικό από όσα έμειναν, και VACUUM ώστε τα διαγραμμένα να μη μένουν σε ελεύθερες σελίδες ή στο WAL.
 pub fn scrub(conn: &Connection) -> Result<()> {
     if own(conn) {
-        squeeze(conn)?;
+        squeeze(conn, true, false)?;
     }
     vacuum(conn).map(|_| ())
 }
@@ -1084,7 +1099,31 @@ mod tests {
         assert!(create(&file).is_err()); // δεν πατά υπάρχουσα
         let conn = open_squeezed(&file).unwrap();
         assert_eq!(companies(&conn).unwrap()[0].name, "Α");
-        assert!(vacuum(&conn).unwrap().1 > 0);
+        // Συμπίεση σε όποιο φάκελο κι αν είναι, με λεξικό στα 1000 XML· όχι όμως στο mydata.db ενός άλλου φακέλου.
+        let xml = |i: i64| format!("<invoice><mark>{}</mark><issuer>ΕΤΑΙΡΕΙΑ {}</issuer></invoice>", i * 7919, i % 13);
+        let company = companies(&conn).unwrap()[0].id;
+        for i in 0..1200 {
+            conn.execute("INSERT INTO documents (company_id, mark, raw_xml) VALUES (?, ?, ?)", params![company, i, xml(i)]).unwrap();
+        }
+        drop(conn);
+        let web = dir.join("mydata.db");
+        std::fs::copy(&file, &web).unwrap();
+        let state = |c: &Connection| -> (i64, i64) {
+            let q = "SELECT (SELECT COUNT(*) FROM zdicts), (SELECT COUNT(*) FROM documents WHERE substr(raw_xml, 1, 4) = x'28b52ffd')";
+            c.query_row(q, [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        };
+        let conn = open_squeezed(&web).unwrap();
+        compress(&conn).unwrap();
+        assert_eq!(state(&conn), (0, 0));
+        drop(conn);
+        std::fs::remove_file(&web).unwrap();
+        let conn = open_squeezed(&file).unwrap();
+        assert_eq!(state(&conn), (1, 1200));
+        let (before, after) = compress(&conn).unwrap();
+        assert!(after > 0 && after <= before);
+        assert_eq!(state(&conn), (1, 1200));
+        let read: Vec<String> = conn.prepare("SELECT unz(raw_xml) FROM documents ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(read, (0..1200).map(xml).collect::<Vec<_>>());
         drop(conn);
         // Ξένο αρχείο: ούτε ανοίγει ούτε αλλάζει.
         let other = dir.join("other.db");
@@ -1123,23 +1162,29 @@ mod tests {
         let (dict, trained): (Vec<u8>, Vec<u8>) = cases.query_row("SELECT active, trained FROM dicts", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         let rows: Vec<(String, Vec<u8>, Vec<u8>)> = cases.prepare("SELECT * FROM cases ORDER BY rowid").unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(|r| r.unwrap()).collect();
-        let id = zstd::zstd_safe::get_dict_id_from_dict(&dict).unwrap().get();
-        let codec = Codec { dicts: [(id, dict)].into(), active: Some(id) };
+        let codec = Codec::new(vec![dict]).unwrap();
         let plain = Codec::default();
-        let (mut zstd_same, mut zlib_same, mut ours, mut theirs) = (0, 0, 0, 0);
+        let (mut zstd_ours, mut zstd_theirs, mut zlib_same, mut ours, mut theirs) = (0, 0, 0, 0, 0);
         for (xml, zstd, zlib) in &rows {
             assert!(codec.unpack(zstd).unwrap() == *xml && plain.unpack(zlib).unwrap() == *xml);
-            zstd_same += (codec.pack(xml).unwrap() == *zstd) as usize;
+            let better = codec.pack(xml).unwrap();
+            assert!(codec.unpack(&better).unwrap() == *xml);
+            (zstd_ours, zstd_theirs) = (zstd_ours + better.len(), zstd_theirs + zstd.len());
             let packed = plain.pack(xml).unwrap();
             zlib_same += (packed == *zlib) as usize;
             (ours, theirs) = (ours + packed.len(), theirs + zlib.len());
         }
         let sample: Vec<String> = rows[..2000].iter().map(|r| r.0.clone()).collect();
         let same_dict = codec::train(&sample).unwrap() == trained;
-        println!("ίδια bytes: zstd {zstd_same}/{n}, zlib {zlib_same}/{n} (Rust {ours} bytes, web {theirs}), λεξικό {same_dict}", n = rows.len());
-        squeeze(&open(&default_path()).unwrap()).unwrap();
-        // Το zlib της Python είναι zlib-ng (C) και εδώ η μεταφορά του σε Rust: ίδια μορφή και μέγεθος, όχι πάντα ίδια bytes.
-        assert!(zstd_same == rows.len() && same_dict && ours.abs_diff(theirs) * 1000 < theirs);
+        println!("zstd: Rust {zstd_ours} bytes, web {zstd_theirs}· zlib ίδια {zlib_same}/{n} (Rust {ours} bytes, web {theirs}), ίδιο λεξικό {same_dict}", n = rows.len());
+        let conn = open(&default_path()).unwrap();
+        squeeze(&conn, true, false).unwrap();
+        let start = std::time::Instant::now();
+        let (before, after) = compress(&conn).unwrap(); // και όσα είναι ήδη zstd
+        println!("«Συμπίεση βάσης»: {before} → {after} bytes σε {:.1?}", start.elapsed());
+        drop(conn);
+        // Ποτέ μεγαλύτερα από του web, ούτε πριν υπάρξει λεξικό (zlib).
+        assert!(zstd_ours < zstd_theirs && same_dict && ours <= theirs);
     }
 
     /// Τροφοδοτείται από το tests/compat.py: σελίδες XML σε φάκελο → η βάση του MYDATA_DATA_DIR.

@@ -159,6 +159,7 @@ component Head inherits Rectangle {
     in property <int> sort-column;
     in property <bool> descending;
     in property <bool> right;
+    in property <bool> fixed;
     callback sort(int);
     callback resize(int, length, length);
     // Δεξί κλικ, με τη θέση του στο παράθυρο.
@@ -180,7 +181,7 @@ component Head inherits Rectangle {
     }
     // Λαβή στο κενό ανάμεσα στις στήλες. Η επωνυμία απορροφά τη διαφορά, γι' αυτό οι στήλες πριν από αυτήν
     // πιάνονται από δεξιά και οι επόμενες από αριστερά: έτσι η λαβή ακολουθεί το ποντίκι.
-    if root.index != 3: Rectangle {
+    if root.index != 3 && !root.fixed: Rectangle {
         x: root.index < 3 ? parent.width : -10px;
         width: 10px;
         Rectangle {
@@ -215,6 +216,32 @@ export component ColumnsButton inherits Rectangle {
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(root.absolute-position.x); } }
 }
 
+// Κατάσταση παραστατικού: εικονίδιο, και η περιγραφή του όσο το δείχνει το ποντίκι.
+component StateIcon inherits Rectangle {
+    in property <string> text;
+    in property <int> tone;
+    callback clicked();
+    callback opened();
+    Image {
+        x: 2px;
+        width: 20px;
+        height: 20px;
+        source: root.tone == 1 ? @image-url("icons/state-done.svg") : root.tone == 5 ? @image-url("icons/state-open.svg") : root.tone == 6 ? @image-url("icons/state-classified.svg")
+            : root.tone == 7 ? @image-url("icons/state-sent.svg") : @image-url("icons/about.svg");
+        colorize: Tone.ink(root.tone);
+    }
+    touch := TouchArea { clicked => { root.clicked(); } double-clicked => { root.opened(); } }
+    // Αριστερά: τα επόμενα κελιά της γραμμής θα σχεδιάζονταν από πάνω της.
+    if touch.has-hover: Rectangle {
+        x: -4px - self.width;
+        width: hint.preferred-width + 16px;
+        height: 24px;
+        border-radius: 4px;
+        background: Palette.foreground;
+        hint := Text { text: root.text; color: Palette.background; font-weight: 600; }
+    }
+}
+
 // Λίστα παραστατικών με ταξινόμηση και σύνολα: τα βιβλία και το παράθυρο «Αναλυτικά».
 export component DocTable inherits Card {
     in property <[Row]> rows;
@@ -235,7 +262,9 @@ export component DocTable inherits Card {
     // Το ορίζει το παράθυρο: από το δικό του πλάτος θα ήταν κύκλος.
     in property <bool> narrow;
     pure function scale(column: int) -> float { !root.narrow || column == 8 ? 1 : column == 0 ? 0.92 : 0.8 }
-    pure function wide(column: int) -> length { Col.w[column] * root.scale(column) }
+    // Η κατάσταση είναι εικονίδιο, με σταθερό πλάτος. Στη Συμφωνία Φ2 η στήλη γράφει τη συμμετοχή, με κείμενο.
+    // Όσες έχουν δικό τους πλάτος θέλουν horizontal-stretch: 0 σε κεφαλίδα, γραμμές και σύνολα, αλλιώς στενεύουν διαφορετικά.
+    pure function wide(column: int) -> length { column == 8 && root.parts == 0 ? 44px : Col.w[column] * root.scale(column) }
 
     // Τα βιβλία: ο χρήστης διαλέγει στήλες.
     in property <bool> pickable;
@@ -279,17 +308,17 @@ export component DocTable inherits Card {
             padding-left: 10px;
             padding-right: 10px + Col.scrollbar;
             spacing: root.narrow ? 8px : 10px;
-            if root.shown(0): Head { index: 0; title: "Ημ/νία"; min-width: 40px; preferred-width: root.wide(0); max-width: root.wide(0); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.shown(0): Head { index: 0; title: "Ημ/νία"; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(0); max-width: root.wide(0); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
             if root.shown(1): Head { index: 1; title: "Τύπος"; horizontal-stretch: 2; min-width: 40px; preferred-width: max(40px, root.wide(1)); max-width: Col.w[1] > 0px ? root.wide(1) : root.narrow ? 44px : 10000px; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
-            if root.shown(2): Head { index: 2; title: "Σειρά / Α/Α"; min-width: 40px; preferred-width: root.wide(2); max-width: root.wide(2); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.shown(2): Head { index: 2; title: "Σειρά / Α/Α"; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(2); max-width: root.wide(2); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
             party-head := Head { index: 3; title: root.income ? "Πελάτης" : "Προμηθευτής"; horizontal-stretch: 3; min-width: 40px; preferred-width: 40px; sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
-            if root.shown(4): Head { index: 4; title: "ΑΦΜ"; min-width: 40px; preferred-width: root.wide(4); max-width: root.wide(4); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
-            if root.shown(8): Head { index: 8; title: root.parts != 0 ? "Συμμετέχει" : "Κατάσταση"; min-width: 40px; preferred-width: root.wide(8); max-width: root.wide(8); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
-            if root.shown(11): Head { index: 11; title: "Τρόπος πληρωμής"; min-width: 40px; preferred-width: root.wide(11); max-width: root.wide(11); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
-            if root.shown(5): Head { index: 5; title: "Καθαρή αξία"; right: true; min-width: 40px; preferred-width: root.wide(5); max-width: root.wide(5); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
-            if root.shown(6): Head { index: 6; title: "ΦΠΑ"; right: true; min-width: 40px; preferred-width: root.wide(6); max-width: root.wide(6); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
-            if root.parts != 0 || root.shown(7): Head { index: root.parts == 0 ? 7 : 9; title: root.parts == 0 ? "Σύνολο" : root.parts == 2 ? "Ποσό Ε3" : "Αξία στο κελί"; right: true; min-width: 40px; preferred-width: root.wide(self.index); max-width: root.wide(self.index); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
-            if root.parts == 1: Head { index: 10; title: "ΦΠΑ στο κελί"; right: true; min-width: 40px; preferred-width: root.wide(10); max-width: root.wide(10); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.shown(4): Head { index: 4; title: "ΑΦΜ"; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(4); max-width: root.wide(4); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.shown(8): Head { index: 8; fixed: root.parts == 0; title: root.parts != 0 ? "Συμμετέχει" : "Κατ"; accessible-label: root.parts != 0 ? "Ταξινόμηση κατά συμμετοχή" : "Ταξινόμηση κατά κατάσταση"; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(8); max-width: root.wide(8); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.shown(11): Head { index: 11; title: "Τρόπος πληρωμής"; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(11); max-width: root.wide(11); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.shown(5): Head { index: 5; title: "Καθαρή αξία"; right: true; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(5); max-width: root.wide(5); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.shown(6): Head { index: 6; title: "ΦΠΑ"; right: true; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(6); max-width: root.wide(6); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.parts != 0 || root.shown(7): Head { index: root.parts == 0 ? 7 : 9; title: root.parts == 0 ? "Σύνολο" : root.parts == 2 ? "Ποσό Ε3" : "Αξία στο κελί"; right: true; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(self.index); max-width: root.wide(self.index); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
+            if root.parts == 1: Head { index: 10; title: "ΦΠΑ στο κελί"; right: true; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(10); max-width: root.wide(10); sort-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } resize(c, now, by) => { root.resize(c, now, by); } menu(x) => { root.choose(x); } }
         }
         Rectangle { height: 2px; background: Tone.ink(root.income ? 1 : 2); }
         keys := FocusScope {
@@ -324,10 +353,10 @@ export component DocTable inherits Card {
                         padding-left: 10px;
                         padding-right: 10px + Col.scrollbar;
                         spacing: root.narrow ? 8px : 10px;
-                        if root.shown(0): Cell { text: row.date; min-width: 40px; preferred-width: root.wide(0); max-width: root.wide(0); color: ink; }
+                        if root.shown(0): Cell { text: row.date; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(0); max-width: root.wide(0); color: ink; }
                         if root.shown(1): Cell { text: row.type; horizontal-stretch: 2; min-width: 40px; preferred-width: max(40px, root.wide(1)); max-width: Col.w[1] > 0px ? root.wide(1) : root.narrow ? 44px : 10000px; color: ink; }
                         if root.shown(2): VatLink {
-                            min-width: 40px; preferred-width: root.wide(2); max-width: root.wide(2);
+                            horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(2); max-width: root.wide(2);
                             vat: row.number;
                             accessible-label: "Παραστατικό " + row.number;
                             font-weight: 400;
@@ -337,25 +366,32 @@ export component DocTable inherits Card {
                         }
                         Cell { text: row.party; horizontal-stretch: 3; min-width: 40px; preferred-width: 40px; color: ink; }
                         if root.shown(4): VatLink {
-                            min-width: 40px; preferred-width: root.wide(4); max-width: root.wide(4);
+                            horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(4); max-width: root.wide(4);
                             vat: row.vat-no;
                             font-weight: 400;
                             focusable: false;
                             tint: root.selected == i ? ink : Tone.ink(3);
                             clicked => { keys.focus(); root.pick(i); root.open-party(row.vat-no); }
                         }
-                        if root.shown(8): VerticalLayout {
-                            min-width: 40px; preferred-width: root.wide(8); max-width: root.wide(8);
+                        if root.parts == 0 && root.shown(8): StateIcon {
+                            horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(8); max-width: root.wide(8);
+                            text: row.status;
+                            tone: row.tone;
+                            clicked => { keys.focus(); root.pick(i); }
+                            opened => { root.opened(i); }
+                        }
+                        if root.parts != 0: VerticalLayout {
+                            horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(8); max-width: root.wide(8);
                             alignment: center;
                             if root.selected != i: Chip { text: row.status; tone: row.tone; }
                             if root.selected == i: Cell { text: row.status; color: ink; }
                         }
-                        if root.shown(11): Cell { text: row.payment; min-width: 40px; preferred-width: root.wide(11); max-width: root.wide(11); color: ink; }
-                        if root.shown(5): Cell { text: row.net; right: true; min-width: 40px; preferred-width: root.wide(5); max-width: root.wide(5); color: amount; }
-                        if root.shown(6): Cell { text: row.vat; right: true; min-width: 40px; preferred-width: root.wide(6); max-width: root.wide(6); color: amount; }
-                        if root.parts != 0: Cell { text: row.part; right: true; min-width: 40px; preferred-width: root.wide(9); max-width: root.wide(9); font-weight: 600; color: root.selected == i ? ink : Tone.ink(row.tone); }
-                        if root.parts == 1: Cell { text: row.part-vat; right: true; min-width: 40px; preferred-width: root.wide(10); max-width: root.wide(10); font-weight: 600; color: root.selected == i ? ink : Tone.ink(row.tone); }
-                        if root.parts == 0 && root.shown(7): Cell { text: row.gross; right: true; min-width: 40px; preferred-width: root.wide(7); max-width: root.wide(7); color: amount; }
+                        if root.shown(11): Cell { text: row.payment; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(11); max-width: root.wide(11); color: ink; }
+                        if root.shown(5): Cell { text: row.net; right: true; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(5); max-width: root.wide(5); color: amount; }
+                        if root.shown(6): Cell { text: row.vat; right: true; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(6); max-width: root.wide(6); color: amount; }
+                        if root.parts != 0: Cell { text: row.part; right: true; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(9); max-width: root.wide(9); font-weight: 600; color: root.selected == i ? ink : Tone.ink(row.tone); }
+                        if root.parts == 1: Cell { text: row.part-vat; right: true; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(10); max-width: root.wide(10); font-weight: 600; color: root.selected == i ? ink : Tone.ink(row.tone); }
+                        if root.parts == 0 && root.shown(7): Cell { text: row.gross; right: true; horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(7); max-width: root.wide(7); color: amount; }
                     }
                 }
             }
@@ -368,18 +404,18 @@ export component DocTable inherits Card {
                 padding-left: 10px;
                 padding-right: 10px + Col.scrollbar;
                 spacing: root.narrow ? 8px : 10px;
-                if root.shown(0): Rectangle { min-width: 40px; preferred-width: root.wide(0); max-width: root.wide(0); }
+                if root.shown(0): Rectangle { horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(0); max-width: root.wide(0); }
                 if root.shown(1): Rectangle { horizontal-stretch: 2; min-width: 40px; preferred-width: max(40px, root.wide(1)); max-width: Col.w[1] > 0px ? root.wide(1) : root.narrow ? 44px : 10000px; }
-                if root.shown(2): Rectangle { min-width: 40px; preferred-width: root.wide(2); max-width: root.wide(2); }
+                if root.shown(2): Rectangle { horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(2); max-width: root.wide(2); }
                 Rectangle { horizontal-stretch: 3; min-width: 40px; preferred-width: 40px; }
-                if root.shown(4): Rectangle { min-width: 40px; preferred-width: root.wide(4); max-width: root.wide(4); }
-                if root.shown(8): Rectangle { min-width: 40px; preferred-width: root.wide(8); max-width: root.wide(8); }
-                if root.shown(11): Rectangle { min-width: 40px; preferred-width: root.wide(11); max-width: root.wide(11); }
-                if root.shown(5): Cell { min-width: 40px; preferred-width: root.wide(5); max-width: root.wide(5); right: true; text: root.totals.net; font-weight: 600; color: Tone.ink(root.income ? 1 : 2); }
-                if root.shown(6): Cell { min-width: 40px; preferred-width: root.wide(6); max-width: root.wide(6); right: true; text: root.totals.vat; font-weight: 600; }
-                if root.parts != 0: Cell { min-width: 40px; preferred-width: root.wide(9); max-width: root.wide(9); right: true; text: root.totals.part; font-weight: 700; }
-                if root.parts == 1: Cell { min-width: 40px; preferred-width: root.wide(10); max-width: root.wide(10); right: true; text: root.totals.part-vat; font-weight: 700; }
-                if root.parts == 0 && root.shown(7): Cell { min-width: 40px; preferred-width: root.wide(7); max-width: root.wide(7); right: true; text: root.totals.gross; font-weight: 600; }
+                if root.shown(4): Rectangle { horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(4); max-width: root.wide(4); }
+                if root.shown(8): Rectangle { horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(8); max-width: root.wide(8); }
+                if root.shown(11): Rectangle { horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(11); max-width: root.wide(11); }
+                if root.shown(5): Cell { horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(5); max-width: root.wide(5); right: true; text: root.totals.net; font-weight: 600; color: Tone.ink(root.income ? 1 : 2); }
+                if root.shown(6): Cell { horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(6); max-width: root.wide(6); right: true; text: root.totals.vat; font-weight: 600; }
+                if root.parts != 0: Cell { horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(9); max-width: root.wide(9); right: true; text: root.totals.part; font-weight: 700; }
+                if root.parts == 1: Cell { horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(10); max-width: root.wide(10); right: true; text: root.totals.part-vat; font-weight: 700; }
+                if root.parts == 0 && root.shown(7): Cell { horizontal-stretch: 0; min-width: 40px; preferred-width: root.wide(7); max-width: root.wide(7); right: true; text: root.totals.gross; font-weight: 600; }
             }
             Cell {
                 x: 10px;

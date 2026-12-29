@@ -87,7 +87,6 @@ component LineTag inherits Rectangle {
         spacing: 6px;
         Text { text: tag.head; color: Tone.print(tag.tone); font-weight: 700; font-size: 11px; vertical-alignment: center; }
         Text { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: tag.text; color: Sheet.ink; font-size: 11px; vertical-alignment: center; overflow: elide; }
-        if tag.scope != "": Text { text: tag.scope; color: Sheet.muted; font-size: 10px; vertical-alignment: center; }
         if tag.amount != "": Text { text: tag.amount; color: Tone.print(tag.tone); font-weight: 700; font-size: 11px; vertical-alignment: center; }
     }
 }
@@ -179,7 +178,7 @@ component Totals inherits Rectangle {
     }
 }
 
-// Το παραστατικό στο «myDATA λοιπά»: ό,τι και στο PaperView, πυκνά, ώστε να χωρά χωρίς κύλιση.
+// Το παραστατικό όπως θα τυπωνόταν, πυκνά, ώστε να χωρά χωρίς κύλιση.
 export component DensePaper inherits Rectangle {
     in property <Paper> paper;
     in property <bool> income;
@@ -259,7 +258,7 @@ export component DensePaper inherits Rectangle {
                             horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
                             spacing: 6px;
                             alignment: start;
-                            if paper.payments.length > 0: Section { title: "ΠΛΗΡΩΜΗ"; tone: 9; VerticalLayout { padding: 1px; spacing: 1px; for t in paper.payments: TagRow { tag: t; head-width: t.text == "" ? 190px : 110px; } } }
+                            if paper.payments.length > 0: Section { title: "ΠΛΗΡΩΜΗ"; tone: 9; VerticalLayout { padding: 1px; spacing: 1px; for t in paper.payments: TagRow { tag: t; head-width: t.text == "" ? min(190px, sheet.width / 3 - 124px) : 110px; } } }
                             if paper.taxes.length > 0: Section { title: "ΦΟΡΟΙ, ΤΕΛΗ ΚΑΙ ΚΡΑΤΗΣΕΙΣ"; tone: 5; VerticalLayout { padding: 1px; spacing: 1px; for t in paper.taxes: TagRow { tag: t; } } }
                         }
                         VerticalLayout {

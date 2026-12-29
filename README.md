@@ -50,7 +50,7 @@ cargo run --release
 - Προεπιλεγμένη βάση, στην πρώτη εκκίνηση ή με το «Προεπιλεγμένη βάση»: `%LOCALAPPDATA%\myDATA Desktop\mydata.db` (macOS: `~/Library/Application Support/myDATA Desktop`, Linux: `~/.local/share/myDATA Desktop`). Με `MYDATA_DATA_DIR` η εκκίνηση ανοίγει πάντα το `mydata.db` εκείνου του φακέλου.
 - Τα κλειδιά myDATA είναι κρυπτογραφημένα στη βάση. Τα παραστατικά όχι: ο κωδικός κλειδώνει την εφαρμογή, αλλά όποιος έχει το αρχείο `.db` μπορεί να τα διαβάσει με άλλο πρόγραμμα.
 - Η ανάκτηση ακολουθεί τους κανόνες του mydata-classifier: δεν χαμηλώνει κατάσταση και δεν αλλάζει τοπικούς χαρακτηρισμούς.
-- Τα XML συμπιέζονται όπως στο mydata-classifier: zstd 1.5.7 επίπεδο 9 με λεξικό από τα XML της ίδιας της βάσης (φτιάχνεται στο άνοιγμα, μόλις υπάρξουν 1000), και zlib μέχρι τότε. Λεξικό φτιάχνουμε μόνο στην προεπιλεγμένη βάση· στις άλλες, που μπορεί να τις έχει ανοιχτές και το mydata-classifier, το φτιάχνει μόνο εκείνο.
+- Τα XML συμπιέζονται όπως στο mydata-classifier: zstd 1.5.7 με λεξικό από τα XML της ίδιας της βάσης (φτιάχνεται στο άνοιγμα, μόλις υπάρξουν 1000), και zlib μέχρι τότε. Το επίπεδο είναι 19 αντί για 9: τα XML βγαίνουν ~4% μικρότερα και το mydata-classifier τα διαβάζει κανονικά. Ισχύει για βάση σε οποιονδήποτε φάκελο· μόνο σε αρχείο `mydata.db` εκτός της προεπιλεγμένης θέσης, που μπορεί να το έχει ανοιχτό το mydata-classifier, το λεξικό το φτιάχνει μόνο εκείνο. Η «Συμπίεση βάσης» ξαναγράφει όλα τα XML και κάνει VACUUM.
 - Βάση παλιάς έκδοσης ανοίγει αφού την ανοίξει μία φορά η τρέχουσα έκδοση του mydata-classifier.
 
 Αν αλλάξει το σχήμα στο `db.py`, ανανέωσε το `src/schema.sql` και τρέξε τον έλεγχο συμβατότητας.
@@ -76,7 +76,7 @@ uv run python ..\mydata-classifier-desktop\tests\reports.py <backup.db>
 uv run python ..\mydata-classifier-desktop\tests\archive.py <backup.db>
 ```
 
-Συμπίεση: ίδια bytes και ίδιο λεξικό με το mydata-classifier:
+Συμπίεση: μικρότερα XML και ίδιο λεξικό με το mydata-classifier:
 
 ```powershell
 uv run python ..\mydata-classifier-desktop\tests\codec.py <backup.db>

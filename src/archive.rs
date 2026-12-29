@@ -271,6 +271,8 @@ pub fn table(rows: &[&Entry], category: usize, name: impl Fn(&str) -> String) ->
         return (rows.iter().map(line).collect(), rows.len());
     }
     // Δέντρο: ρίζα το παραστατικό που ακυρώνεται, παιδιά οι πράξεις ακύρωσης και οι χαρακτηρισμοί του.
+    // Νεότερα παραστατικά πρώτα, όποτε κι αν ακυρώθηκαν.
+    roots.sort_by_cached_key(|(_, of)| std::cmp::Reverse(of.iter().find(|e| e.kind == "invoice").unwrap_or(&of[0]).date.clone()));
     let mut out = vec![];
     for (mark, of) in &mut roots {
         let root = of.iter().position(|e| e.kind == "invoice").map(|i| of.remove(i));
@@ -726,7 +728,7 @@ pub fn analysis(conn: &Connection, company: i64, own: &str, mark: &str) -> Resul
     );
     add(marks(conn, &refs, company, &invoice)?, "Το αναφέρει");
     add(vec![mark.to_string()], kind_name(kind));
-    links.sort_by_key(|(m, _)| number(m));
+    links.sort_by_key(|(m, _)| std::cmp::Reverse(number(m)));
     for (m, how) in links {
         let of = found(conn, company, &m)?;
         let state = match of.first() {
@@ -809,6 +811,12 @@ mod tests {
         let (rows, n) = table(&of(CANCELLED), CANCELLED, |_| String::new());
         assert_eq!((n, rows.iter().map(|r| (r.mark.to_string(), r.child)).collect::<Vec<_>>()), (1, vec![("1".into(), false), ("2".into(), true), ("3".into(), true)]));
 
+        // Νεότερο παραστατικό πρώτο, κι ας ακυρώθηκε νωρίτερα.
+        let e = |kind: &str, mark: &str, of: Option<&str>, date: &str| Entry { kind: kind.into(), mark: mark.into(), invoice: of.map(Into::into), date: date.into(), ..Default::default() };
+        let mixed = [e("cancel", "9", Some("5"), "2026-06-01"), e("cancel", "8", Some("7"), "2026-03-02"), e("invoice", "7", None, "2026-03-01"), e("invoice", "5", None, "2026-01-01")];
+        let (rows, _) = table(&mixed.iter().collect::<Vec<_>>(), CANCELLED, |_| String::new());
+        assert_eq!(rows.iter().map(|r| r.mark.to_string()).collect::<Vec<_>>(), ["7", "8", "5", "9"]);
+
         // Παραστατικό εκτός βιβλίων: ο χαρακτηρισμός του από τη χωριστή, νεότερη υποβολή.
         let p = analysis(&conn, id, own, "12").unwrap().paper.unwrap();
         assert_eq!((p.cls_mark.as_str(), p.date.as_str(), p.receiver.own), ("52", "12/01/2026", true));
@@ -829,7 +837,7 @@ mod tests {
         );
         db::keep(&mut conn, id, &found.unwrap()).unwrap();
         let a = analysis(&conn, id, own, "60").unwrap();
-        assert!(!a.missing && a.links.len() == 2 && a.state == "Ισχύει — εκτός βιβλίων", "{}", a.state);
+        assert!(!a.missing && a.links.iter().map(|l| l.mark.as_str()).eq(["99", "60"]) && a.state == "Ισχύει — εκτός βιβλίων", "{}", a.state);
     }
 
     /// Τροφοδοτείται από το tests/archive.py: κάρτες, πίνακες και ανάλυση κάθε MARK του κουβά σε JSON.
@@ -862,7 +870,8 @@ mod tests {
                 let value = if recs.is_empty() {
                     json!("missing")
                 } else {
-                    let links: Vec<_> = a.links.iter().map(|l| json!([s(&l.mark), s(&l.how), s(&l.detail), s(&l.state), l.here])).collect();
+                    // Η web τα έχει από το παλαιότερο.
+                    let links: Vec<_> = a.links.iter().rev().map(|l| json!([s(&l.mark), s(&l.how), s(&l.detail), s(&l.state), l.here])).collect();
                     let differ = |nodes: &[Node]| nodes.iter().filter(|n| n.diff).map(|n| n.label.to_string()).collect::<Vec<_>>();
                     let valid = a.valid.as_ref().map(|v| v.0.split(' ').nth(2).unwrap());
                     let count = (recs[0].kind.ends_with("_cls") && !recs[0].xml.is_empty()).then(|| submitted(&recs[0].xml).iter().filter(|n| n.label != "Είδος συναλλαγής").count());

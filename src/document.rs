@@ -102,6 +102,15 @@ pub fn paper_split(xml: &str, cls_json: &str, own: &str, name: impl Fn(&str) -> 
 
     // Χαρακτηρισμοί: κάτω από τη γραμμή τους, και αθροιστικά ανά κωδικό στο τέλος.
     let cls: Vec<Value> = serde_json::from_str(cls_json).unwrap_or_default();
+    let nets: Vec<(String, f64)> = inv.children().filter(|n| n.tag_name().name() == "invoiceDetails").map(|n| (text(n, &["lineNumber"]), number_of(n, "netValue"))).collect();
+    // Συχνά όλο το παραστατικό χαρακτηρίζεται πάνω στην πρώτη γραμμή: τα ποσά ξεπερνούν την αξία της (Ε3 και ΦΠΑ χωριστά).
+    let scope = |e: &Value| {
+        let Some(line) = e["line"].as_i64() else { return "στο σύνολο" };
+        let vat = |x: &Value| x["type"].as_str().is_some_and(|t| t.starts_with("VAT"));
+        let sum: f64 = cls.iter().filter(|x| x["line"] == e["line"] && vat(x) == vat(e)).filter_map(|x| x["amount"].as_f64()).sum();
+        let net: f64 = nets.iter().filter(|(l, _)| *l == line.to_string()).map(|(_, net)| net).sum();
+        if nets.len() > 1 && sum.abs() > net.abs() + 0.011 { "σε πολλές γραμμές" } else { "ανά γραμμή" }
+    };
     let cls_tag = |e: &Value, amount: Option<f64>| {
         let get = |k: &str| e[k].as_str().unwrap_or_default();
         let (kind, category) = (get("type"), get("category"));
@@ -113,13 +122,13 @@ pub fn paper_split(xml: &str, cls_json: &str, own: &str, name: impl Fn(&str) -> 
     };
     let mut sums: Vec<(&Value, Option<f64>)> = vec![];
     for e in &cls {
-        let same = |x: &Value| x["type"] == e["type"] && x["category"] == e["category"] && x["transaction_mode"] == e["transaction_mode"] && x["line"].is_i64() == e["line"].is_i64();
+        let same = |x: &Value| x["type"] == e["type"] && x["category"] == e["category"] && x["transaction_mode"] == e["transaction_mode"] && scope(x) == scope(e);
         match sums.iter_mut().find(|(x, _)| same(x)) {
             Some((_, sum)) => *sum = sum.zip(e["amount"].as_f64()).map(|(a, b)| a + b).or(*sum).or(e["amount"].as_f64()),
             None => sums.push((e, e["amount"].as_f64())),
         }
     }
-    let summary = sums.iter().map(|(e, sum)| Tag { scope: if e["line"].is_i64() { "ανά γραμμή" } else { "στο σύνολο" }.into(), ..cls_tag(e, *sum) }).collect();
+    let summary = sums.iter().map(|(e, sum)| Tag { scope: scope(e).into(), ..cls_tag(e, *sum) }).collect();
 
     let (mut lines, mut rates): (_, Vec<(String, f64, f64)>) = (vec![], vec![]);
     for n in inv.children().filter(|n| n.tag_name().name() == "invoiceDetails") {
@@ -144,13 +153,9 @@ pub fn paper_split(xml: &str, cls_json: &str, own: &str, name: impl Fn(&str) -> 
                 tags.push(tag(label, coded(codes, &get(category)), Some(number_of(n, field)), 5));
             }
         }
-        let own = cls.iter().filter(|e| e["line"].as_i64().is_some_and(|l| l.to_string() == get("lineNumber")));
-        tags.extend(own.map(|e| {
-            let amount = e["amount"].as_f64();
-            // Συχνά όλο το παραστατικό χαρακτηρίζεται πάνω στην πρώτη γραμμή.
-            let wider = amount.is_some_and(|a| a.abs() > net.abs() + 0.011);
-            Tag { scope: if wider { "καλύπτει κι άλλες γραμμές" } else { "" }.into(), ..cls_tag(e, amount) }
-        }));
+        // Όσοι καλύπτουν κι άλλες γραμμές είναι μόνο στο τέλος.
+        let own = cls.iter().filter(|e| e["line"].as_i64().is_some_and(|l| l.to_string() == get("lineNumber")) && scope(e) == "ανά γραμμή");
+        tags.extend(own.map(|e| cls_tag(e, e["amount"].as_f64())));
         lines.push(PaperLine {
             number: get("lineNumber").into(),
             code: get("itemCode").into(),
@@ -535,6 +540,21 @@ mod tests {
         assert!(qr("https://example.org/?q=1").unwrap().size().width > 21);
     }
 
+    #[test]
+    fn shared_classifications_go_last() {
+        let line = |n: i32, net: f64| format!("<invoiceDetails><lineNumber>{n}</lineNumber><netValue>{net}</netValue></invoiceDetails>");
+        let xml = format!("<invoice>{}{}</invoice>", line(1, 60.0), line(2, 40.0));
+        // Γραμμή 1: κανένας Ε3 δεν ξεπερνά μόνος του την αξία της, μαζί όμως ναι. Ο ΦΠΑ μετριέται χωριστά και χωρά. Γραμμή 2: δικός της.
+        let cls = r#"[{"type": "E3_585_011", "amount": 55.0, "line": 1}, {"type": "E3_585_009", "amount": 5.01, "line": 1}, {"type": "E3_585_009", "amount": 9.0, "line": 1},
+            {"type": "VAT_361", "amount": 60.0, "line": 1}, {"type": "E3_585_009", "amount": 40.0, "line": 2}]"#;
+        let p = paper(&xml, cls, "", |_| String::new()).unwrap();
+        let tags: Vec<Vec<_>> = p.lines.iter().map(|l| l.tags.iter().map(|t| t.head.to_string()).collect()).collect();
+        assert_eq!(tags, [["VAT_361"], ["E3_585_009"]]);
+        let sums: Vec<_> = p.cls.iter().map(|t| (t.head.to_string(), t.amount.to_string(), t.scope.to_string())).collect();
+        let row = |h: &str, a: &str, s: &str| (h.to_string(), a.to_string(), s.to_string());
+        assert_eq!(sums, [row("E3_585_011", "55,00", "σε πολλές γραμμές"), row("E3_585_009", "14,01", "σε πολλές γραμμές"), row("VAT_361", "60,00", "ανά γραμμή"), row("E3_585_009", "40,00", "ανά γραμμή")]);
+    }
+
     /// Σε κάθε παραστατικό της βάσης του MYDATA_DATA_DIR: η ανάλυση ΦΠΑ, οι γραμμές και οι φόροι δίνουν τα σύνολα του XML.
     #[test]
     #[ignore]
@@ -553,7 +573,9 @@ mod tests {
             }
             let items: Vec<Value> = serde_json::from_str(cls).unwrap_or_default();
             let shown: usize = p.lines.iter().map(|l| l.tags.iter().filter(|t| t.head.starts_with("E3_") || t.head.starts_with("VAT_") || t.head.starts_with("NOT_")).count()).sum();
-            if shown != items.iter().filter(|e| e["line"].is_i64() && e["type"].as_str().is_some_and(|t| !t.is_empty())).count() {
+            // Όσοι καλύπτουν πολλές γραμμές είναι μόνο στο τέλος.
+            let shared = p.cls.iter().any(|t| t.scope == "σε πολλές γραμμές");
+            if !shared && shown != items.iter().filter(|e| e["line"].is_i64() && e["type"].as_str().is_some_and(|t| !t.is_empty())).count() {
                 lost.push(mark);
             }
         }

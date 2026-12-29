@@ -80,7 +80,7 @@ def synthetic():
 
 def tables(cat, year):
     """Οι γραμμές μιας κατηγορίας, όπως τις δείχνει ο πίνακας του _history_docs.html."""
-    out, page, pages = [], 1, 1
+    out, trees, page, pages = [], [], 1, 1
     while page <= pages:
         with A.app.test_request_context(f"/?cat={cat}&page={page}{f'&year={year}' if year else ''}"):
             ctx = A.reports_history_docs()
@@ -90,12 +90,15 @@ def tables(cat, year):
         plain = lambda r: [dmy(r["date"]), r["mark"], kind_of(r["invoice_type"]), *party(r["issuer_vat"]), *party(r["counterpart_vat"]), money(r["amount"]) if r["amount"] is not None else ""]  # noqa: E731
         for r in ctx["rows"]:
             if cat == "cancelled":
-                out.append(plain(r["root"]) if r["root"] else ["—", r["mark"], "", "", "", "", "", ""])
-                out += [[dmy(c["date"]) or "—", c["mark"], "", "", "", "", "", money(c["amount"]) if c["kind"] != "cancel" and c["amount"] is not None else ""] for c in r["children"]]
+                tree = [plain(r["root"]) if r["root"] else ["—", r["mark"], "", "", "", "", "", ""]]
+                tree += [[dmy(c["date"]) or "—", c["mark"], "", "", "", "", "", money(c["amount"]) if c["kind"] != "cancel" and c["amount"] is not None else ""] for c in r["children"]]
+                trees.append(((r["root"]["date"] if r["root"] else max(c["date"] or "" for c in r["children"])) or "", tree))
             elif ctx["grouped"]:
                 out.append([dmy(r["date"]), r["invoice_mark"], kind_of(r["ref_type"]), *party(r["ref_vat"]), "", "", str(r["n"])])
             else:
                 out.append(plain(r))
+    # Εδώ τα ακυρωμένα πάνε με την ημερομηνία του παραστατικού· στο web με της νεότερης εγγραφής τους.
+    out += [line for _, tree in sorted(trees, key=lambda t: t[0], reverse=True) for line in tree]
     return [out, ctx["n"], money(ctx["total"])]
 
 

@@ -1,4 +1,4 @@
-"""Συμπίεση: ίδιο XML → ίδια bytes με το mydata-classifier (zstd με λεξικό· στο zlib ίδιο μέγεθος), ίδιο λεξικό από ίδιο δείγμα,
+"""Συμπίεση: ίδιο XML → λιγότερα bytes από το mydata-classifier (zstd με λεξικό· και στο zlib όχι περισσότερα), ίδιο λεξικό από ίδιο δείγμα,
 και βάση χωρίς λεξικό που συμπιέζει η Rust διαβάζεται από το web. Όλα σε προσωρινό φάκελο· το backup δεν αλλάζει.
 Από τον φάκελο του mydata-classifier:  uv run python ../mydata-classifier-desktop/tests/codec.py <backup.db>
 """
