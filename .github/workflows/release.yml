@@ -83,7 +83,7 @@ jobs:
         run: |
           cp target/x86_64-pc-windows-msvc/release/mydata-desktop.exe LICENSE README.md dist/
           cd dist
-          7z a "mydata-desktop-$VERSION-windows-x64.zip" mydata-desktop.exe LICENSE README.md
+          7z a -mx=9 -mfb=258 -mpass=15 "mydata-desktop-$VERSION-windows-x64.zip" mydata-desktop.exe LICENSE README.md
           mv mydata-desktop.exe "$RUNNER_TEMP/"
           rm LICENSE README.md
           echo "BINARY=$RUNNER_TEMP/mydata-desktop.exe" >> "$GITHUB_ENV"
@@ -97,7 +97,7 @@ jobs:
           mkdir "$name"
           cp "$bin" LICENSE README.md packaging/mydata-desktop.desktop "$name/"
           cp packaging/icon.png "$name/mydata-desktop.png"
-          tar --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
+          tar --owner=0 --group=0 -cJf "dist/$name.tar.xz" "$name"
 
           install -Dm755 "$bin" deb/usr/bin/mydata-desktop
           install -Dm644 packaging/mydata-desktop.desktop deb/usr/share/applications/mydata-desktop.desktop
@@ -116,7 +116,7 @@ jobs:
           Recommends: xdg-desktop-portal, gnome-keyring | kwalletmanager, fonts-dejavu-core
           Description: Βιβλίο εσόδων-εξόδων myDATA, μόνο για ανάγνωση
           END
-          dpkg-deb --build --root-owner-group deb "dist/$name.deb"
+          dpkg-deb -Zxz --build --root-owner-group deb "dist/$name.deb"
           sudo apt-get install -y --no-install-recommends "./dist/$name.deb"
           echo "BINARY=/usr/bin/mydata-desktop" >> "$GITHUB_ENV"
 
@@ -177,7 +177,7 @@ jobs:
           fi
           codesign --verify --strict --verbose=2 "$APP"
           lipo "$APP/Contents/MacOS/mydata-desktop" -verify_arch arm64 x86_64
-          hdiutil create -volname "myDATA Desktop" -srcfolder "$RUNNER_TEMP/dmg" -fs HFS+ -format UDZO "$DMG"
+          hdiutil create -volname "myDATA Desktop" -srcfolder "$RUNNER_TEMP/dmg" -fs HFS+ -format ULMO "$DMG"
           if [[ $SIGNED == true ]]; then codesign --timestamp --sign "$IDENTITY" "$DMG"; fi
 
       - name: Notarization
@@ -260,7 +260,7 @@ jobs:
           ### Λήψη
           - **Windows:** `windows-x64.zip`. Αποσυμπίεσε και τρέξε το `mydata-desktop.exe`. Δεν έχει ψηφιακή υπογραφή: αν εμφανιστεί το SmartScreen, «Περισσότερες πληροφορίες» → «Εκτέλεση ούτως ή άλλως».
           - **macOS 11+** (Apple Silicon και Intel): `macos-universal.dmg`. Σύρε την εφαρμογή στις Εφαρμογές.
-          - **Linux** (Ubuntu 24.04, Debian 13 ή νεότερα): `linux-x64.deb`. Για άλλες διανομές με glibc 2.39+: `linux-x64.tar.gz`.
+          - **Linux** (Ubuntu 24.04, Debian 13 ή νεότερα): `linux-x64.deb`. Για άλλες διανομές με glibc 2.39+: `linux-x64.tar.xz`.
           END
           if [[ $NOTARIZED != true ]]; then
             echo '- Στο macOS η εφαρμογή δεν είναι ελεγμένη από την Apple. Στο πρώτο άνοιγμα θα την μπλοκάρει: Ρυθμίσεις συστήματος → Απόρρητο και ασφάλεια → «Άνοιγμα ούτως ή άλλως».' >> notes.md

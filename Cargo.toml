@@ -9,13 +9,14 @@ description = "Βιβλίο εσόδων-εξόδων myDATA, μόνο για α
 # Μόνο renderer-software: σχεδίαση στην CPU. Τα default features θα έφερναν femtovg (OpenGL).
 # «~»: το unstable-winit-030 (μέγεθος οθόνης, βλ. fit) μπορεί να αλλάξει σε επόμενη 1.x.
 slint = { version = "~1.19", default-features = false, features = ["unstable-winit-030", "std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
-ureq = { version = "3", default-features = false, features = ["native-tls", "gzip", "json"] }
+# native-tls-no-default: τα πιστοποιητικά είναι του συστήματος (PlatformVerifier), χωρίς ενσωματωμένο αντίγραφο.
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "gzip", "json"] }
 roxmltree = "0.21"
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 # Ίδια μορφή με το mydata-classifier: XML σε zstd με λεξικό (ή zlib), κλειδιά σε Fernet με κλειδί από scrypt.
-zstd = "=0.13.3"
+zstd = { version = "=0.13.3", default-features = false, features = ["arrays", "zdict_builder"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 fernet = { version = "0.2", default-features = false, features = ["rustcrypto"] }
 scrypt = { version = "0.11", default-features = false }
@@ -40,6 +41,11 @@ keyring = { version = "3", default-features = false, features = ["async-secret-s
 [build-dependencies]
 slint-build = "1.19"
 winresource = { version = "0.1", default-features = false }
+
+# Το αρχικό 0.12.0 χωρίς τα λεξικά για ταϊλανδικά, κινέζικα κ.ά. (−3 MB). Το κείμενό τους εμφανίζεται κανονικά, αλλάζει μόνο πού
+# σπάνε οι γραμμές. Με νεότερο parley (δες cargo update) θέλει νέο αντίγραφο, αλλιώς το cargo το αγνοεί με προειδοποίηση.
+[patch.crates-io]
+parley_engine = { path = "vendor/parley_engine" }
 
 # Το μικρότερο εκτελέσιμο (28 → 13 MB). Η μεταγλώττιση αργεί μερικά λεπτά· για δοκιμές αρκεί το cargo build.
 [profile.release]
