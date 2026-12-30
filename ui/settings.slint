@@ -1,5 +1,6 @@
 import { Button, ComboBox, Palette, ScrollView, Switch } from "std-widgets.slint";
 import { Card, Chip, Tone, Value } from "common.slint";
+import { Frame } from "frame.slint";
 
 export struct Settings { company: string, vat: string, prod: bool, quarterly: bool, database: string, registry: bool }
 
@@ -164,6 +165,11 @@ export component SettingsPage inherits ScrollView {
                 title: "Μέγεθος γραμμάτων";
                 note: "Αυτόματο: ανάλογα με την ανάλυση της οθόνης.";
                 ComboBox { width: 150px; accessible-label: "Μέγεθος γραμμάτων"; model: root.zooms; current-index <=> root.zoom; selected => { root.zoomed(self.current-index); } }
+            }
+            Setting {
+                title: "Γραμμή τίτλου";
+                note: "Η πάνω γραμμή των παραθύρων. Της εφαρμογής: παίρνει το χρώμα της σελίδας και δείχνει την εταιρεία.";
+                ComboBox { width: 150px; accessible-label: "Γραμμή τίτλου"; model: ["Λειτουργικού", "Εφαρμογής"]; current-index <=> Frame.style; selected => { Frame.style-set(self.current-index); } }
             }
             Setting {
                 title: "Προεπισκόπηση παραστατικού";

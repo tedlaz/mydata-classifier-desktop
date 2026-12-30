@@ -1,0 +1,126 @@
+import { Palette } from "std-widgets.slint";
+import { Tone } from "common.slint";
+
+// Η γραμμή τίτλου. Κάθε παράθυρο έχει δικό του αντίγραφο· το συμπληρώνει η Rust (dress).
+export global Frame {
+    // 0 του λειτουργικού, 1 της εφαρμογής
+    in-out property <int> style;
+    out property <bool> custom: root.style == 1;
+    // Το ύψος της, 0 όταν τη σχεδιάζει το λειτουργικό. Ίδιο με το BAR στη Rust.
+    out property <length> bar: root.custom ? 40px : 0px;
+    // Το παράθυρο όπου δουλεύει ο χρήστης· τα άλλα ξεθωριάζουν.
+    in property <bool> active: true;
+    callback style-set(int);
+    callback close();
+    callback minimize();
+    // Μενού του συστήματος (μετακίνηση, μέγεθος, κλείσιμο), σε αυτή τη θέση.
+    callback menu(length, length);
+}
+
+component WindowButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> danger;
+    in property <bool> active: true;
+    callback clicked();
+    property <bool> lit: root.danger && touch.has-hover;
+    width: 46px;
+    background: root.lit ? (touch.pressed ? #b3271a : #c42b1c) : touch.pressed ? Palette.foreground.with-alpha(0.16) : touch.has-hover ? Palette.foreground.with-alpha(0.09) : Palette.foreground.with-alpha(0);
+    animate background { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Image { width: 10px; height: 10px; source: root.icon; colorize: root.lit ? white : Palette.foreground; opacity: root.active || touch.has-hover ? 1 : 0.5; }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component TitleBar inherits Rectangle {
+    in property <string> caption;
+    in property <string> detail;
+    in property <int> tone;
+    in property <bool> maximized;
+    callback maximize();
+    property <float> strength: Frame.active ? 1 : 0.55;
+    // Το κέντρο μένει στη μέση του παραθύρου: ίσος χώρος και από τις δύο πλευρές.
+    property <length> side: 146px;
+
+    background: Palette.alternate-background;
+    // Το χρώμα της σελίδας, που σβήνει προς τα δεξιά.
+    Rectangle { background: @linear-gradient(90deg, Tone.soft(root.tone) 0%, Tone.soft(root.tone).with-alpha(0) 60%); opacity: root.strength; }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Tone.line; }
+    Rectangle { y: parent.height - 2px; height: 2px; background: @linear-gradient(90deg, Tone.ink(root.tone) 0%, Tone.ink(root.tone).with-alpha(0) 70%); visible: Frame.active; }
+
+    WindowMoveArea {
+        touch := TouchArea {
+            double-clicked => { root.maximize(); }
+            pointer-event(e) => { if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) { Frame.menu(self.mouse-x, self.mouse-y); } }
+        }
+    }
+
+    Image { x: 12px; width: 22px; height: 22px; source: @image-url("icon.png"); image-rendering: smooth; opacity: root.strength; }
+    Text { x: 42px; height: 100%; vertical-alignment: center; text: "myDATA"; font-size: 14px; font-weight: 700; opacity: root.strength; }
+
+    pill := Rectangle {
+        width: min(content.preferred-width, root.width - 2 * root.side);
+        height: 26px;
+        border-radius: 13px;
+        border-width: 1px;
+        border-color: Tone.ink(root.tone).with-alpha(0.35);
+        background: Palette.background;
+        opacity: root.strength;
+        clip: true;
+        content := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 14px;
+            spacing: 8px;
+            VerticalLayout { alignment: center; horizontal-stretch: 0; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Tone.ink(root.tone); } }
+            Text { min-width: 0px; text: root.caption; color: Tone.ink(root.tone); font-weight: 700; vertical-alignment: center; overflow: elide; }
+            if root.detail != "": Text { min-width: 0px; text: root.detail; opacity: 0.8; vertical-alignment: center; overflow: elide; }
+        }
+    }
+
+    HorizontalLayout {
+        x: parent.width - self.width;
+        width: 138px;
+        WindowButton { label: "Ελαχιστοποίηση"; icon: @image-url("icons/win-minimize.svg"); active: Frame.active; clicked => { Frame.minimize(); } }
+        WindowButton { label: root.maximized ? "Επαναφορά" : "Μεγιστοποίηση"; icon: root.maximized ? @image-url("icons/win-restore.svg") : @image-url("icons/win-maximize.svg"); active: Frame.active; clicked => { root.maximize(); } }
+        WindowButton { danger: true; label: "Κλείσιμο"; icon: @image-url("icons/win-close.svg"); active: Frame.active; clicked => { Frame.close(); } }
+    }
+}
+
+// Βάση κάθε παραθύρου. Στο min-height και στο preferred-height του προσθέτει το Frame.bar.
+export component AppFrame inherits Window {
+    // Τι γράφει η δική μας γραμμή, και με ποιο χρώμα.
+    in property <string> caption: root.title;
+    in property <string> detail;
+    in property <int> accent: 3;
+    // Το ύψος που μένει στο περιεχόμενο.
+    out property <length> room: root.height - Frame.bar;
+
+    icon: @image-url("icon.png");
+    background: Palette.background;
+    no-frame: Frame.custom;
+    resize-border-width: Frame.custom && !root.maximized ? 5px : 0px;
+
+    // Με x, y: το μέγεθος του παραθύρου δεν εξαρτάται από τη διάταξη.
+    Rectangle {
+        x: 0px;
+        y: Frame.bar;
+        width: root.width;
+        height: root.room;
+        @children
+    }
+    if Frame.custom: TitleBar {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: Frame.bar;
+        caption: root.caption;
+        detail: root.detail;
+        tone: root.accent;
+        maximized: root.maximized;
+        maximize => { root.maximized = !root.maximized; }
+    }
+    // Τα Windows βάζουν δικό τους περίγραμμα και σκιά.
+    if Frame.custom && !root.maximized && Platform.os != OperatingSystemType.windows: Rectangle { x: 0px; y: 0px; width: root.width; height: root.height; border-width: 1px; border-color: Tone.line; }
+}

@@ -12,9 +12,9 @@ use krilla::page::PageSettings;
 use krilla::paint::Fill;
 use krilla::text::{Font, GlyphId, KrillaGlyph};
 use skrifa::MetadataProvider;
-use slint::Model;
+use slint::{ComponentHandle, Model};
 
-use crate::{Agreement, AppWindow, Mark, PartyWindow, Totals};
+use crate::{Agreement, AppWindow, Col, Mark, PartyRow, PartyWindow, Totals};
 
 const MM: f32 = 72.0 / 25.4;
 const INK: u32 = 0x1c2333;
@@ -348,6 +348,11 @@ impl Doc {
         self.y += 11.0;
     }
 
+    #[cfg(test)]
+    pub fn texts(&self) -> Vec<String> {
+        self.pages.iter().flatten().filter_map(|o| if let Op::Text(_, _, s, ..) = o { Some(s.text.clone()) } else { None }).collect()
+    }
+
     pub fn finish(mut self) -> Result<Vec<u8>, String> {
         if fonts().is_empty() {
             return Err("Δεν βρέθηκε γραμματοσειρά για το PDF (Arial ή Liberation Sans).".into());
@@ -451,6 +456,73 @@ pub fn party(w: &PartyWindow, year: &str, now: &str) -> Doc {
     d.table(&widths, &[head(&names)], &rows);
     let changed = if w.get_rows().iter().any(|r| r.method.ends_with('*')) { " * Ορίστηκε στην εφαρμογή." } else { "" };
     d.foot = format!("Εκτυπώθηκε {now} · Ποσά σε €. Υπόλοιπο: θετικό μας οφείλει, αρνητικό οφείλουμε.{changed}");
+    d
+}
+
+/// Πελάτες ή προμηθευτές όπως φαίνονται στη λίστα: ίδια φίλτρα, ίδια σειρά, ίδιες στήλες.
+pub fn parties(ui: &AppWindow, company: &str, now: &str) -> Doc {
+    let customers = ui.get_page() == 5;
+    let (title, one, color) = if customers { ("Πελάτες", "Πελάτης", tone(1)) } else { ("Προμηθευτές", "Προμηθευτής", tone(2)) };
+    let shown = ui.global::<Col>().get_party_shown();
+    // Αριθμός στήλης (Col.party-shown), τίτλος, πλάτος, δεξιά στοίχιση, τιμή.
+    type Column = (usize, &'static str, f32, bool, fn(&PartyRow) -> slint::SharedString);
+    let all: [Column; 7] = [
+        (1, "ΑΦΜ", 60.0, false, |r| r.vat.clone()),
+        (7, "Είδος", 78.0, false, |r| r.place.clone()),
+        (2, "Παρ/κά", 44.0, true, |r| r.documents.clone()),
+        (8, "Τελευταίο", 56.0, false, |r| r.last.clone()),
+        (4, "Χρέωση", 70.0, true, |r| r.debit.clone()),
+        (5, "Πίστωση", 70.0, true, |r| r.credit.clone()),
+        (6, "Υπόλοιπο", 70.0, true, |r| r.balance.clone()),
+    ];
+    let columns: Vec<Column> = all.into_iter().filter(|c| shown.row_data(c.0).unwrap_or(true)).collect();
+    let fixed: f32 = columns.iter().map(|c| c.2).sum();
+    let mut d = Doc::new(title, false);
+    if d.room() - fixed < 130.0 {
+        d = Doc::new(title, true); // να μένει χώρος για την επωνυμία
+    }
+    let mut filters = vec![];
+    let place = if customers { ui.get_customer_place() } else { ui.get_supplier_place() + i32::from(ui.get_supplier_place() > 0) };
+    if place > 0 {
+        filters.push(["Λιανικής", "Εσωτερικού", "Ενδοκοινοτικοί", "Εξωτερικού"][place as usize - 1].to_string());
+    }
+    if ui.get_party_open_only() {
+        filters.push("Με υπόλοιπο".into());
+    }
+    if !ui.get_party_search().trim().is_empty() {
+        filters.push(format!("Αναζήτηση: {}", ui.get_party_search().trim()));
+    }
+    d.header(
+        vec![span(title, BOLD, 15.0, INK), line(company, BOLD, 9.0, INK), line(filters.join(" · "), SANS, 8.0, MUTED)],
+        vec![],
+        color,
+    );
+    let widths: Vec<f32> = std::iter::once(d.room() - fixed).chain(columns.iter().map(|c| c.2)).collect();
+    let mut names = vec![cell(vec![span(one, BOLD, 8.5, INK)])];
+    names.extend(columns.iter().map(|c| Cell { right: c.3, ..cell(vec![span(c.1, BOLD, 8.5, INK)]) }));
+    let head = Row { cells: names, fill: Some(HEAD), pad: 3.5, ..Default::default() };
+    let row = |r: &PartyRow, total: bool| {
+        let font = if total { BOLD } else { SANS };
+        let mut name = vec![span(if r.name.is_empty() { "(χωρίς επωνυμία)" } else { r.name.as_str() }, font, 8.5, INK)];
+        if r.both {
+            name.push(span(if customers { "  και προμηθευτής" } else { "  και πελάτης" }, SANS, 7.0, MUTED));
+        }
+        let mut cells = vec![cell(name)];
+        cells.extend(columns.iter().map(|c| {
+            // Τα σύνολα δεν έχουν ΑΦΜ, είδος και ημερομηνία.
+            let text = if total && !c.3 { Default::default() } else { c.4(r) };
+            let (font, ink) = if c.0 == 6 { (BOLD, if r.side == 0 { INK } else { tone(r.side) }) } else { (font, INK) };
+            Cell { right: c.3, ..cell(vec![span(text, font, 8.5, ink)]) }
+        }));
+        Row { cells, fill: total.then_some(HEAD), rule: Some((0.5, RULE)), pad: 3.0, ..Default::default() }
+    };
+    let mut rows: Vec<Row> = ui.get_party_rows().iter().map(|r| row(&r, false)).collect();
+    if let Some(last) = rows.last_mut() {
+        last.keep = true;
+    }
+    rows.push(row(&ui.get_party_total(), true));
+    d.table(&widths, &[head], &rows);
+    d.foot = format!("Εκτυπώθηκε {now} · Ποσά σε €. Υπόλοιπο: θετικό μας οφείλει, αρνητικό οφείλουμε.");
     d
 }
 

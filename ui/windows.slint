@@ -1,5 +1,6 @@
 import { Button, ComboBox, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Card, Chip, Col, FillButton, Tone, DocTable, Row, Totals, Value } from "common.slint";
+import { AppFrame, Frame } from "frame.slint";
 import { Paper } from "paper.slint";
 import { DensePaper } from "dense.slint";
 
@@ -101,7 +102,7 @@ export component XmlView inherits Card {
 }
 
 // Ένα παραστατικό: στοιχεία, κάθε πεδίο του XML με την περιγραφή του, και το ίδιο το XML.
-export component DocWindow inherits Window {
+export component DocWindow inherits AppFrame {
     in property <string> heading;
     in property <Paper> paper;
     // Γιατί δεν υπάρχει χαρτί να δείξουμε.
@@ -121,12 +122,11 @@ export component DocWindow inherits Window {
     callback open-party(string);
 
     title: root.heading;
-    icon: @image-url("icon.png");
+    accent: root.income ? 1 : 2;
     preferred-width: 1060px;
-    preferred-height: 860px;
+    preferred-height: 860px + Frame.bar;
     min-width: 640px;
-    min-height: 400px;
-    background: Palette.background;
+    min-height: 400px + Frame.bar;
     VerticalLayout {
         padding: 12px;
         spacing: 10px;
@@ -164,7 +164,7 @@ export component DocWindow inherits Window {
 }
 
 // Τα παραστατικά πίσω από ένα ποσό του Συνοπτικού βιβλίου.
-export component ListWindow inherits Window {
+export component ListWindow inherits AppFrame {
     in property <string> heading;
     in property <[Row]> rows;
     in property <Totals> totals;
@@ -178,12 +178,11 @@ export component ListWindow inherits Window {
     callback open-party <=> table.open-party;
 
     title: root.heading;
-    icon: @image-url("icon.png");
+    accent: root.income ? 1 : 2;
     preferred-width: root.parts != 0 ? 1300px : 1040px;
-    preferred-height: 560px;
+    preferred-height: 560px + Frame.bar;
     min-width: 720px;
-    min-height: 320px;
-    background: Palette.background;
+    min-height: 320px + Frame.bar;
     VerticalLayout {
         // Με x, ώστε το πλάτος του παραθύρου (narrow, short) να μην εξαρτάται από τη διάταξη.
         x: 0px;

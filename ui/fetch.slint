@@ -1,9 +1,10 @@
 import { Button, Palette, Spinner } from "std-widgets.slint";
 import { Card, Field, FieldList, FillButton, Tone } from "common.slint";
+import { AppFrame, Frame } from "frame.slint";
 import { DateField } from "date.slint";
 
 // Ανάκτηση παραστατικών: αρχική λήψη ή νέα από το τελευταίο MARK, και παλαιότερη περίοδος.
-export component FetchWindow inherits Window {
+export component FetchWindow inherits AppFrame {
     in property <string> company;
     in property <[Field]> income;
     in property <[Field]> expense;
@@ -23,12 +24,13 @@ export component FetchWindow inherits Window {
     callback preset(int);
 
     title: "Ανάκτηση παραστατικών — " + root.company;
-    icon: @image-url("icon.png");
+    caption: "Ανάκτηση παραστατικών";
+    detail: root.company;
+    accent: 9;
     preferred-width: 760px;
-    preferred-height: 560px;
+    preferred-height: 560px + Frame.bar;
     min-width: 680px;
-    min-height: 520px;
-    background: Palette.background;
+    min-height: 520px + Frame.bar;
 
     VerticalLayout {
         padding: 16px;

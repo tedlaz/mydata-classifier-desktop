@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use rusqlite::{Connection, params};
 
 use crate::db::{BookRow, Result, sql};
@@ -281,33 +281,28 @@ pub fn load(conn: &Connection, company: i64, vat: &str, books: &[Vec<BookRow>; 2
 pub struct Balance {
     pub vat: String,
     pub documents: usize,
-    /// Ημερομηνία του τελευταίου παραστατικού, ως το τέλος του έτους που φαίνεται.
+    /// Ημερομηνία του τελευταίου παραστατικού.
     pub last: Option<NaiveDate>,
-    /// Υπόλοιπο πριν από το έτος.
-    pub before: i64,
     pub debit: i64,
     pub credit: i64,
     /// Είναι και πελάτης και προμηθευτής: η καρτέλα του έχει και τα δύο.
     pub both: bool,
-    /// Σημερινό υπόλοιπο, όποιο έτος κι αν φαίνεται: το ποσό που εξοφλεί.
-    pub due: i64,
 }
 
 impl Balance {
     pub fn balance(&self) -> i64 {
-        self.before + self.debit - self.credit
+        self.debit - self.credit
     }
 }
 
 /// Πελάτες και προμηθευτές. Όποιος είναι και τα δύο μπαίνει και στους δύο με όλη την καρτέλα του, συμψηφισμένη.
 /// Χωρίς ΑΦΜ δεν είναι ένας συναλλασσόμενος, οπότε εκεί έσοδα και έξοδα μένουν χωριστά.
-pub fn balances(conn: &Connection, company: i64, books: &[Vec<BookRow>; 2], year: Option<i32>) -> Result<[Vec<Balance>; 2]> {
+pub fn balances(conn: &Connection, company: i64, books: &[Vec<BookRow>; 2]) -> Result<[Vec<Balance>; 2]> {
     let mut all = [vec![], vec![]];
     for (vat, card) in cards(conn, company, None, books)? {
-        let sides = |year| if vat.trim_matches('0').is_empty() { split(&vat, &card, year) } else { offset(split(&vat, &card, year)) };
-        for ((out, side), now) in all.iter_mut().zip(sides(year)).zip(sides(None)) {
-            out.extend(side.map(|b| Balance { due: now.map_or(0, |n| n.balance()), ..b }));
-        }
+        let sides = split(&vat, &card);
+        let sides = if vat.trim_matches('0').is_empty() { sides } else { offset(sides) };
+        all.iter_mut().zip(sides).for_each(|(out, side)| out.extend(side));
     }
     Ok(all)
 }
@@ -316,12 +311,12 @@ pub fn balances(conn: &Connection, company: i64, books: &[Vec<BookRow>; 2], year
 fn offset(sides: [Option<Balance>; 2]) -> [Option<Balance>; 2] {
     let [Some(a), Some(b)] = &sides else { return sides };
     let sum = Balance {
-        documents: a.documents + b.documents, last: a.last.max(b.last), before: a.before + b.before, debit: a.debit + b.debit, credit: a.credit + b.credit, ..a.clone()
+        documents: a.documents + b.documents, last: a.last.max(b.last), debit: a.debit + b.debit, credit: a.credit + b.credit, ..a.clone()
     };
     [Some(sum.clone()), Some(sum)]
 }
 
-fn split(vat: &str, card: &[Entry], year: Option<i32>) -> [Option<Balance>; 2] {
+fn split(vat: &str, card: &[Entry]) -> [Option<Balance>; 2] {
     let kinds: HashMap<&str, bool> = card.iter().filter_map(|e| match &e.source {
         Source::Document { mark, income } => Some((mark.as_str(), *income)),
         _ => None,
@@ -335,23 +330,15 @@ fn split(vat: &str, card: &[Entry], year: Option<i32>) -> [Option<Balance>; 2] {
             // Στο βιβλίο του παραστατικού της, αλλιώς στο μόνο που έχει ο συναλλασσόμενος, αλλιώς είσπραξη = πελάτης.
             Source::Payment(p) => (p.mark.as_deref().and_then(|m| kinds.get(m).copied()).unwrap_or(if has(true) != has(false) { has(true) } else { p.incoming }), 0),
         };
-        if year.is_some_and(|y| e.date.year() > y) {
-            continue;
-        }
         let b = sides[usize::from(!income)].get_or_insert_with(|| Balance { vat: vat.into(), both, ..Default::default() });
         if document > 0 {
             b.last = b.last.max(Some(e.date));
         }
-        if year.is_some_and(|y| e.date.year() < y) {
-            b.before += e.debit - e.credit;
-        } else {
-            b.documents += document;
-            b.debit += e.debit;
-            b.credit += e.credit;
-        }
+        b.documents += document;
+        b.debit += e.debit;
+        b.credit += e.credit;
     }
-    // Σε ένα έτος: όχι όσοι ούτε κινήθηκαν ούτε είχαν υπόλοιπο.
-    sides.map(|b| b.filter(|b| (b.documents, b.before, b.debit, b.credit) != (0, 0, 0, 0)))
+    sides
 }
 
 #[cfg(test)]
@@ -386,8 +373,8 @@ mod tests {
         let row = |mark: &str| BookRow { vat_no: "".into(), ..doc(mark, "2026-01-01", 10.0) };
         let books = [vec![row("1"), row("2")], vec![]];
         assert_eq!(load(&conn, company, "", &books).unwrap().last().unwrap().balance, 1200);
-        let [customers, suppliers] = balances(&conn, company, &books, None).unwrap();
-        assert_eq!((customers.len(), customers[0].due, suppliers.len()), (1, 1200, 0));
+        let [customers, suppliers] = balances(&conn, company, &books).unwrap();
+        assert_eq!((customers.len(), customers[0].balance(), suppliers.len()), (1, 1200, 0));
     }
 
     #[test]
@@ -433,23 +420,18 @@ mod tests {
         // 2: επιστροφή χρημάτων για το έσοδο 1. 3: πληρωμή χωρίς παραστατικό.
         let payments = vec![pay(1, "2026-05-01", true, 90.0, None), pay(2, "2026-05-02", false, 10.0, Some("1")), pay(3, "2026-05-03", false, 70.0, None)];
         let card = entries(rows, &mut HashMap::new(), payments);
-        let of = |year| split("A", &card, year).map(|b| b.map(|b| (b.documents, b.before, b.debit, b.credit, b.balance())));
-        assert_eq!(of(None), [Some((2, 0, 15000, 9000, 6000)), Some((1, 0, 7000, 7000, 0))]);
-        assert_eq!(of(Some(2026)), [Some((1, 10000, 5000, 9000, 6000)), Some((1, 0, 7000, 7000, 0))]);
-        assert_eq!(of(Some(2025)), [Some((1, 0, 10000, 0, 10000)), None]);
+        let of = |sides: [Option<Balance>; 2]| sides.map(|b| b.map(|b| (b.documents, b.debit, b.credit, b.balance())));
+        assert_eq!(of(split("A", &card)), [Some((2, 15000, 9000, 6000)), Some((1, 7000, 7000, 0))]);
         assert_eq!(card.last().unwrap().balance, 6000); // τα δύο υπόλοιπα μαζί = η καρτέλα
         // Στις λίστες: συμψηφισμένα και στις δύο, όπως η καρτέλα.
-        let merged = |year| offset(split("A", &card, year)).map(|b| b.map(|b| (b.documents, b.before, b.debit, b.credit, b.balance())));
-        assert_eq!(merged(None), [Some((3, 0, 22000, 16000, 6000)); 2]);
-        assert_eq!(merged(Some(2025)), of(Some(2025)));
+        assert_eq!(of(offset(split("A", &card))), [Some((3, 22000, 16000, 6000)); 2]);
         // Τελευταίο παραστατικό: οι κινήσεις (Μάιος) δεν μετρούν, και οι δύο πλευρές έχουν το πιο πρόσφατο.
         let last = |sides: [Option<Balance>; 2]| sides.map(|b| b.and_then(|b| b.last).map(|d| d.to_string()));
-        assert_eq!(last(split("A", &card, None)), [Some("2026-03-01".into()), Some("2026-04-01".into())]);
-        assert_eq!(last(offset(split("A", &card, None))), [Some("2026-04-01".into()), Some("2026-04-01".into())]);
-        assert_eq!(last(split("A", &card, Some(2025))), [Some("2025-03-01".into()), None]);
+        assert_eq!(last(split("A", &card)), [Some("2026-03-01".into()), Some("2026-04-01".into())]);
+        assert_eq!(last(offset(split("A", &card))), [Some("2026-04-01".into()), Some("2026-04-01".into())]);
         // Μόνο πελάτης: και η πληρωμή προς αυτόν μένει στους πελάτες.
         let only = entries(vec![(doc("1", "2026-03-01", 5.0), true, on_credit())], &mut HashMap::new(), vec![pay(1, "2026-05-01", false, 1.0, None)]);
-        assert_eq!(split("A", &only, None).map(|b| b.map(|b| (b.balance(), b.both))), [Some((600, false)), None]);
+        assert_eq!(split("A", &only).map(|b| b.map(|b| (b.balance(), b.both))), [Some((600, false)), None]);
     }
 
     #[test]

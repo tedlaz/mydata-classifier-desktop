@@ -1,8 +1,9 @@
 import { Button, LineEdit, Palette, Switch } from "std-widgets.slint";
 import { Card, FillButton, FormRow, Tone } from "common.slint";
+import { AppFrame, Frame } from "frame.slint";
 
 // Είσοδος με τον κωδικό της βάσης. Το κύριο παράθυρο ανοίγει μετά.
-export component LoginWindow inherits Window {
+export component LoginWindow inherits AppFrame {
     // Βάση χωρίς χρήστη: ορίζεται ο πρώτος.
     in property <bool> create;
     in property <string> file;
@@ -18,12 +19,11 @@ export component LoginWindow inherits Window {
     }
 
     title: "Είσοδος — myDATA";
-    icon: @image-url("icon.png");
+    caption: "Είσοδος";
     preferred-width: 420px;
-    preferred-height: 470px;
+    preferred-height: 470px + Frame.bar;
     min-width: 420px;
-    min-height: 470px;
-    background: Palette.background;
+    min-height: 470px + Frame.bar;
 
     VerticalLayout {
         Rectangle {

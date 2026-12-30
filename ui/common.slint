@@ -108,7 +108,7 @@ export global Col {
     // Ποιες στήλες δείχνουν τα βιβλία. Η επωνυμία μένει πάντα. 11 τρόπος πληρωμής: μόνο αν ζητηθεί (ανοίγει κάθε XML).
     in-out property <[bool]> shown: [true, true, true, true, true, true, true, true, true, true, true, false];
     callback shown-set([bool]);
-    // Το ίδιο για πελάτες και προμηθευτές, με τον αριθμό ταξινόμησης της στήλης.
+    // Το ίδιο για πελάτες και προμηθευτές, με τον αριθμό ταξινόμησης της στήλης. 3: καταργήθηκε, κρατά τη θέση του για τις αποθηκευμένες ρυθμίσεις.
     in-out property <[bool]> party-shown: [true, true, true, true, true, true, true, true, false];
     callback party-shown-set([bool]);
     // Ύψος της προεπισκόπησης κάτω από το βιβλίο.

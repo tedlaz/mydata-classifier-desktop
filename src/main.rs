@@ -291,10 +291,6 @@ fn reload(ui: &AppWindow, state: &State, view: &mut View) -> Result<(), String> 
         ui.set_years(model(view.years.iter().map(|y| y.to_string().into()).collect()));
         ui.set_book_year(book);
         ui.set_vat_year(vat);
-        // Στους συναλλασσομένους η πρώτη θέση είναι «Όλα τα έτη».
-        let party = if ui.get_party_year() > 0 { place(ui.get_party_year() - 1) + 1 } else { 0 };
-        ui.set_party_years(model(std::iter::once("Όλα τα έτη".into()).chain(view.years.iter().map(|y| y.to_string().into())).collect()));
-        ui.set_party_year(party);
     }
     match ui.get_page() {
         0 | 1 => reload_documents(ui, state, view, &company),
@@ -754,6 +750,7 @@ fn open_document(shared: &Shared, company: i64, mark: &str) -> Result<(), String
     let d = db::document(&state.conn, company, mark)?;
     let chosen = ledger::chosen(&state.conn, company, mark)?;
     let w = DocWindow::new().map_err(|e| e.to_string())?;
+    dress(&w);
     w.set_methods(method_choices());
     w.set_method(method_index(chosen.as_deref()));
     let mut declared = ModelRc::default();
@@ -838,6 +835,7 @@ fn open_mark(shared: &Shared, company: i64, mark: &str) -> Result<(), String> {
         return Ok(());
     }
     let w = MarkWindow::new().map_err(|e| e.to_string())?;
+    dress(&w);
     fill_mark(&w, &state, company, mark)?;
     let fail = |w: &Weak<MarkWindow>, e: String| {
         let w = w.unwrap();
@@ -990,8 +988,7 @@ const NO_VAT: &str = "Χωρίς ΑΦΜ (π.χ. λιανική)";
 /// Πελάτες ή προμηθευτές, μία γραμμή ο καθένας. Η επιλογή μένει στον ίδιο.
 fn reload_balances(ui: &AppWindow, state: &State, view: &mut View, company: &Company) -> Result<(), String> {
     let books = party_rows(&state.conn, company, None)?;
-    let year = usize::try_from(ui.get_party_year() - 1).ok().and_then(|i| view.years.get(i)).copied();
-    let [customers, suppliers] = ledger::balances(&state.conn, company.id, &books, year)?;
+    let [customers, suppliers] = ledger::balances(&state.conn, company.id, &books)?;
     let names: std::collections::HashMap<&str, &str> = books.iter().flatten().map(|r| (r.vat_no.as_str(), r.party.as_str())).collect();
     let customers_page = ui.get_page() == 5;
     let places = vat::places(&state.conn, company.id)?;
@@ -1009,7 +1006,7 @@ fn reload_balances(ui: &AppWindow, state: &State, view: &mut View, company: &Com
     // Θέση στο φίλτρο: 0 όλοι. Οι προμηθευτές δεν έχουν «λιανικής».
     let wanted = if customers_page { ui.get_customer_place() } else { ui.get_supplier_place() + i32::from(ui.get_supplier_place() > 0) };
     rows.retain(|(name, b)| {
-        if wanted > 0 && place(&b.vat).code() != wanted {
+        if wanted > 0 && place(&b.vat).code() != wanted || ui.get_party_open_only() && b.balance() == 0 {
             return false;
         }
         let hay = fold(&format!("{name} {}", b.vat));
@@ -1020,7 +1017,6 @@ fn reload_balances(ui: &AppWindow, state: &State, view: &mut View, company: &Com
         let by = match column {
             1 => a.vat.cmp(&b.vat),
             2 => a.documents.cmp(&b.documents),
-            3 => a.before.cmp(&b.before),
             4 => a.debit.cmp(&b.debit),
             5 => a.credit.cmp(&b.credit),
             6 => a.balance().cmp(&b.balance()),
@@ -1035,7 +1031,6 @@ fn reload_balances(ui: &AppWindow, state: &State, view: &mut View, company: &Com
     let mut total = ledger::Balance::default();
     for (_, b) in &rows {
         total.documents += b.documents;
-        total.before += b.before;
         total.debit += b.debit;
         total.credit += b.credit;
     }
@@ -1044,14 +1039,13 @@ fn reload_balances(ui: &AppWindow, state: &State, view: &mut View, company: &Com
         vat: b.vat.as_str().into(),
         documents: b.documents.to_string().into(),
         last: b.last.map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default().into(),
-        before: cents(b.before),
         debit: cents(b.debit),
         credit: cents(b.credit),
         balance: cents(b.balance()),
         side: side(b.balance()),
         both: b.both,
-        due: cents(b.due.abs()),
-        due_side: side(b.due),
+        due: cents(b.balance().abs()),
+        due_side: side(b.balance()),
         marked: false,
         can_rename: !no_vat(&b.vat),
         place: place(&b.vat).label().into(),
@@ -1219,6 +1213,7 @@ fn open_party(shared: &Shared, company: i64, vat: &str) -> Result<(), String> {
         let owner = state.companies.iter().find(|c| c.id == company).ok_or("Διάλεξε εταιρεία.")?;
         let mut rows = party_rows(&state.conn, owner, Some(vat))?.concat();
         let w = PartyWindow::new().map_err(|e| e.to_string())?;
+        dress(&w);
         wire_calendar(w.global());
         w.set_can_rename(!no_vat(vat));
         let place = vat::of(&vat::places(&state.conn, company)?, vat);
@@ -1619,6 +1614,18 @@ fn save_f2(ui: &AppWindow, state: &State, view: &View) -> Result<(), String> {
     Ok(())
 }
 
+/// Η λίστα πελατών ή προμηθευτών σε PDF, όπως φαίνεται.
+fn save_parties(ui: &AppWindow, state: &State) -> Result<(), String> {
+    let company = state.company(ui).ok_or("Διάλεξε εταιρεία.")?;
+    let doc = pdf::parties(ui, &format!("{} · ΑΦΜ {}", company.name, company.vat), &Local::now().format("%d/%m/%Y %H:%M").to_string());
+    let what = if ui.get_page() == 5 { "Πελάτες" } else { "Προμηθευτές" };
+    let weak = ui.as_weak();
+    save_pdf("Αποθήκευση σε PDF", format!("{what} - {}", company.name), doc, move |text, failed| {
+        let _ = weak.upgrade_in_event_loop(move |ui| say(&ui, &text, failed));
+    });
+    Ok(())
+}
+
 /// Ρωτά πού και γράφει το PDF στο παρασκήνιο. `tell`: πού γράφτηκε ή γιατί όχι.
 fn save_pdf(title: &'static str, name: String, doc: pdf::Doc, tell: impl Fn(String, bool) + Send + 'static) {
     let name: String = name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '-' } else { c }).collect();
@@ -1642,6 +1649,7 @@ enum Parts {
 #[allow(clippy::too_many_arguments)]
 fn open_list(ui: &AppWindow, shared: &Shared, state: &mut State, company: i64, heading: String, income: bool, rows: Vec<BookRow>, parts: Parts) -> Result<(), String> {
     let w = ListWindow::new().map_err(|e| e.to_string())?;
+    dress(&w);
     keep_layout(w.global());
     w.set_heading(heading.into());
     w.set_income(income);
@@ -1772,6 +1780,7 @@ fn ask_password(shared: &Shared) -> Result<(), String> {
 
 fn login_window(shared: &Shared) -> Result<LoginWindow, slint::PlatformError> {
     let w = LoginWindow::new()?;
+    dress(&w);
     let (weak, st) = (w.as_weak(), Rc::downgrade(shared));
     w.on_login(move || {
         let (w, Some(st)) = (weak.unwrap(), st.upgrade()) else { return };
@@ -1927,6 +1936,7 @@ fn open_fetch(ui: &AppWindow, shared: &Shared, state: &mut State, company: &Comp
         let _ = w.hide();
     }
     let w = FetchWindow::new().map_err(|e| e.to_string())?;
+    dress(&w);
     wire_calendar(w.global());
     let greek = |d: NaiveDate| SharedString::from(d.format("%d/%m/%Y").to_string());
     let today = Local::now().date_naive();
@@ -2173,7 +2183,37 @@ fn zoom(chosen: f32, screen: (f32, f32)) -> f32 {
     if chosen > 0.0 { chosen } else { automatic }.clamp(1.0, most)
 }
 
-/// Το μικρότερο μέγεθος κάθε παραθύρου: τα min-width και min-height του .slint.
+/// Το ύψος της δικής μας γραμμής τίτλου, όπως στο frame.slint.
+const BAR: f32 = 40.0;
+
+/// Γραμμή τίτλου: 0 του λειτουργικού, 1 της εφαρμογής.
+fn saved_frame(layout: &serde_json::Value) -> i32 {
+    i32::from(layout["frame"] == "custom")
+}
+
+/// Η γραμμή τίτλου του παραθύρου, πριν εμφανιστεί.
+fn dress<W: ComponentHandle + 'static>(w: &W)
+where
+    for<'a> Frame<'a>: slint::Global<'a, W>,
+{
+    use slint::winit_030::{WinitWindowAccessor, winit::dpi::LogicalPosition};
+    let frame = w.global::<Frame>();
+    frame.set_style(saved_frame(&layout()));
+    let weak = w.as_weak();
+    // Όπως το κουμπί του συστήματος: περνά από το on_close_requested.
+    frame.on_close(move || drop(weak.unwrap().window().dispatch_event_with_result(slint::platform::WindowEvent::CloseRequested)));
+    // Το root.minimized = true του Slint δεν φτάνει στα Windows: το σβήνει ο συγχρονισμός με το παράθυρο πριν εφαρμοστεί.
+    let weak = w.as_weak();
+    frame.on_minimize(move || weak.unwrap().window().set_minimized(true));
+    let weak = w.as_weak();
+    frame.on_menu(move |x, y| {
+        let w = weak.unwrap();
+        let at = LogicalPosition::new(x, y).to_physical::<i32>(w.window().scale_factor().into());
+        w.window().with_winit_window(|native| native.show_window_menu(at));
+    });
+}
+
+/// Το μικρότερο μέγεθος κάθε παραθύρου: τα min-width και min-height του .slint, χωρίς τη δική μας γραμμή τίτλου.
 trait Least: ComponentHandle {
     const LEAST: (f32, f32);
     /// Αν δεν χωρά στην οθόνη, μεγιστοποιείται.
@@ -2282,12 +2322,18 @@ fn anchor(state: &State) -> Option<Rect> {
 
 /// Μέγεθος γραμμάτων και, αν το παράθυρο δεν είναι μεγιστοποιημένο, μέγεθος και θέση ώστε να χωρά ολόκληρο στην οθόνη
 /// (π.χ. 1360×768, ή κλίμακα 125%).
-fn fit<W: Least + 'static>(w: &W, place: Place) {
+fn fit<W: Least + 'static>(w: &W, place: Place)
+where
+    for<'a> Frame<'a>: slint::Global<'a, W>,
+{
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
     // Αλλαγή κλίμακας του συστήματος ή άλλη οθόνη: το Slint ξεχνά τη μεγέθυνση. Το μέγεθος το ορίζει το σύστημα.
     // ponytail: οθόνη με ίδια κλίμακα και άλλη ανάλυση δεν ειδοποιεί· εκεί η μεγέθυνση αλλάζει στο επόμενο άνοιγμα.
     let weak = w.as_weak();
     w.window().on_winit_window_event(move |_, event| {
+        if let (WindowEvent::Focused(on), Some(w)) = (event, weak.upgrade()) {
+            w.global::<Frame>().set_active(*on);
+        }
         if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
             let weak = weak.clone();
             let _ = slint::spawn_local(async move {
@@ -2358,8 +2404,9 @@ fn rescale(window: &slint::Window, native: &slint::winit_030::winit::window::Win
     let (system, before, size) = (native.scale_factor() as f32, window.scale_factor(), native.inner_size());
     let screen = (monitor.size().width as f32 / system, monitor.size().height as f32 / system);
     let scale_factor = system * zoom(saved_zoom(), screen);
+    let bar = BAR * saved_frame(&layout()) as f32;
     // Το Slint ξαναϋπολογίζει το ελάχιστο μόνο όταν αλλάξει η διάταξη: με την παλιά κλίμακα θα κοβόταν το περιεχόμενο.
-    native.set_min_inner_size(Some(slint::winit_030::winit::dpi::PhysicalSize::new(least.0 * scale_factor, least.1 * scale_factor)));
+    native.set_min_inner_size(Some(slint::winit_030::winit::dpi::PhysicalSize::new(least.0 * scale_factor, (least.1 + bar) * scale_factor)));
     if (scale_factor - before).abs() < 0.001 {
         return 1.0;
     }
@@ -2377,6 +2424,7 @@ fn fitted(size: (u32, u32), room: (u32, u32)) -> (u32, u32) {
 
 fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, slint::PlatformError> {
     let ui = AppWindow::new()?;
+    dress(&ui);
     ui.set_compact(layout()["compact"].as_bool().unwrap_or(false));
     ui.on_compact_set(|on| write_layout("compact", on.into()));
     keep_layout(ui.global());
@@ -2585,6 +2633,14 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
     ui.on_save_f2(move || {
         let ui = weak.unwrap();
         if let Err(e) = save_f2(&ui, &st.borrow(), &v.borrow()) {
+            say(&ui, &e, true);
+        }
+    });
+
+    let (weak, st) = (ui.as_weak(), state.clone());
+    ui.on_save_parties(move || {
+        let ui = weak.unwrap();
+        if let Err(e) = save_parties(&ui, &st.borrow()) {
             say(&ui, &e, true);
         }
     });
@@ -2800,6 +2856,19 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
         st.fetching.iter().for_each(|(_, w)| fit(w, Place::Here));
     });
 
+    let st = state.clone();
+    ui.global::<Frame>().on_style_set(move |i| {
+        write_layout("frame", if i == 1 { "custom" } else { "system" }.into());
+        let st = st.borrow();
+        st.windows.iter().for_each(|w| w.global::<Frame>().set_style(i));
+        st.lists.iter().for_each(|w| w.global::<Frame>().set_style(i));
+        st.documents.iter().for_each(|(_, w)| w.global::<Frame>().set_style(i));
+        st.parties.iter().for_each(|(_, w)| w.global::<Frame>().set_style(i));
+        st.marks.iter().for_each(|(_, w)| w.global::<Frame>().set_style(i));
+        st.fetching.iter().for_each(|(_, w)| w.global::<Frame>().set_style(i));
+        st.login.iter().for_each(|w| w.global::<Frame>().set_style(i));
+    });
+
     ui.set_fetch_on_open(layout()["fetch-on-open"].as_bool().unwrap_or(false));
     let st = state.clone();
     ui.on_fetch_on_open_set(move |on| {
@@ -2893,6 +2962,12 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // Παράθυρο με δική μας γραμμή τίτλου: τα Windows κρατούν τη σκιά και τις στρογγυλές γωνίες του.
+    #[cfg(windows)]
+    {
+        use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+        slint::BackendSelector::new().with_winit_window_attributes_hook(|a| a.with_undecorated_shadow(true)).select()?;
+    }
     // Βάση που δεν ανοίγει (π.χ. παλιό σχήμα): η εφαρμογή ανοίγει άδεια, ώστε να μπορείς να ανοίξεις άλλη.
     let (conn, problem) = match db::open_squeezed(&startup_database()) {
         Ok(conn) => {
@@ -2983,6 +3058,12 @@ mod tests {
     }
 
     #[test]
+    fn title_bar() {
+        let read = |s: &str| saved_frame(&serde_json::from_str(s).unwrap());
+        assert_eq!([r#"{"frame":"custom"}"#, r#"{"frame":"system"}"#, r#"{"frame":7}"#, "{}"].map(read), [1, 0, 0, 0]);
+    }
+
+    #[test]
     fn layout_file() {
         let read = |s: &str| saved_columns(&serde_json::from_str(s).unwrap(), 4);
         assert_eq!(read(r#"{"columns":[82,0,120.5,0]}"#), Some(vec![82.0, 0.0, 120.5, 0.0]));
@@ -3045,6 +3126,39 @@ mod tests {
         let w = shared.borrow().parties[0].1.clone_strong();
         let shown = || w.get_rows().iter().map(|r| [r.debit, r.credit, r.balance].map(String::from)).collect::<Vec<_>>();
         let pick = |i| { w.set_selected(i); w.invoke_picked(); };
+
+        // Η δική μας γραμμή τίτλου: διπλό κλικ, κουμπί επαναφοράς, κλείσιμο από το on_close_requested.
+        {
+            use slint::platform::{PointerEventButton::Left, WindowEvent::{PointerMoved, PointerPressed, PointerReleased}};
+            let window = w.window();
+            window.set_size(slint::LogicalSize::new(1000.0, 700.0));
+            w.global::<Frame>().set_style(1);
+            let click = |x: f32| {
+                let position = slint::LogicalPosition::new(x, BAR / 2.0);
+                for event in [PointerMoved { position }, PointerPressed { position, button: Left }, PointerReleased { position, button: Left }] {
+                    window.dispatch_event_with_result(event).unwrap();
+                }
+            };
+            click(250.0);
+            assert!(!window.is_maximized());
+            click(250.0);
+            assert!(window.is_maximized());
+            click(250.0);
+            click(250.0);
+            assert!(!window.is_maximized());
+            window.set_maximized(true);
+            click(1000.0 - 69.0);
+            assert!(!window.is_maximized());
+            click(1000.0 - 115.0);
+            assert!(window.is_minimized());
+            window.set_minimized(false);
+            let asked = Rc::new(std::cell::Cell::new(false));
+            let seen = asked.clone();
+            window.on_close_requested(move || { seen.set(true); slint::CloseRequestResponse::KeepWindowShown });
+            click(1000.0 - 23.0);
+            assert!(asked.get());
+            w.global::<Frame>().set_style(0);
+        }
         assert_eq!(shown(), [["0,00", "124,00", "-248,00"], ["0,00", "124,00", "-124,00"]]);
 
         // Το δεύτερο πληρώθηκε με κάρτα (POS, έβδομος στη λίστα)· η επιλογή μένει στη γραμμή.
@@ -3132,6 +3246,18 @@ mod tests {
         let of = |vat| ledger::payments(&shared.borrow().conn, id, Some(vat)).unwrap().pop().map(|p| (p.incoming, p.amount, p.method));
         let means = payment_means()[3].0.to_string();
         assert_eq!((of("B"), of("C")), (Some((false, 1234.56, means.clone())), Some((true, 1200.0, means))));
+        // Οι δύο εξοφλήθηκαν: το φίλτρο τους κρύβει, και μένει όποιος αποκτήσει υπόλοιπο.
+        ui.set_party_open_only(true);
+        ui.invoke_reload();
+        assert_eq!(ui.get_party_rows().row_count(), 0);
+        ledger::save(&shared.borrow().conn, id, &ledger::Payment { vat: "C".into(), date: "2026-06-04".parse().unwrap(), incoming: true, method: "3".into(), amount: 5.0, ..Default::default() }).unwrap();
+        ui.invoke_reload();
+        assert_eq!(ui.get_party_rows().iter().map(|r| (r.vat.to_string(), r.balance.to_string())).collect::<Vec<_>>(), [("C".into(), "-5,00".into())]);
+        let all = pdf::parties(&ui, "Δοκιμαστική", "").texts();
+        assert!(["Χρέωση", "-5,00", "Με υπόλοιπο", "Σύνολα (1)"].iter().all(|t| all.iter().any(|x| x == t)), "{all:?}");
+        ui.global::<Col>().set_party_shown(model(vec![true, true, true, true, false, true, true, true, false]));
+        let some = pdf::parties(&ui, "Δοκιμαστική", "");
+        assert!(!some.texts().iter().any(|t| t == "Χρέωση") && some.finish().unwrap().starts_with(b"%PDF"));
         assert!(pdf::party(&w, "Όλα τα έτη", "").finish().unwrap().starts_with(b"%PDF"));
     }
 

@@ -1,5 +1,6 @@
 import { Button, ComboBox, LineEdit, Palette, ScrollView, Spinner, Switch } from "std-widgets.slint";
 import { Col, DocTable, Field, FieldList, FillButton, FormRow, PageTitle, Row, Tone, Totals } from "common.slint";
+import { AppFrame, Frame } from "frame.slint";
 import { Agreement, Area, E3Line, E3Page, E3Result, Figure, Mark, Stroke, VatPage, YearPage, YearRow } from "reports.slint";
 import { DocWindow, ListWindow, Node } from "windows.slint";
 import { LedgerRow, PartiesPage, PartyRow, PartyWindow, PaymentForm } from "ledger.slint";
@@ -11,7 +12,7 @@ import { ArchiveCard, ArchiveRow, HistoryPage, MarkWindow } from "history.slint"
 import { AboutPage } from "about.slint";
 import { LoginWindow } from "login.slint";
 import { Calendar, DateField, Day } from "date.slint";
-export { DocWindow, ListWindow, PartyWindow, FetchWindow, MarkWindow, LoginWindow, Calendar, Col }
+export { DocWindow, ListWindow, PartyWindow, FetchWindow, MarkWindow, LoginWindow, Calendar, Col, Frame }
 
 export struct CompanyForm { name: string, vat: string, user-id: string, key: string, prod: bool, quarterly: bool }
 
@@ -63,19 +64,20 @@ component SideTitle inherits Rectangle {
     if !root.compact: Text { x: 2px; y: parent.height - self.height - 2px; text: root.text; font-size: 12px; font-weight: 600; opacity: 0.7; }
 }
 
-export component AppWindow inherits Window {
+export component AppWindow inherits AppFrame {
     title: root.titles[root.page] + (root.has-company ? " — " + root.companies[root.company] : "") + " — myDATA";
-    icon: @image-url("icon.png");
+    caption: root.titles[root.page];
+    detail: root.has-company ? root.companies[root.company] : "";
+    accent: root.tones[root.page];
     preferred-width: 1280px;
-    preferred-height: 780px;
+    preferred-height: 780px + Frame.bar;
     min-width: 800px;
-    min-height: 480px;
-    background: Palette.background;
+    min-height: 480px + Frame.bar;
 
     // Μικρή οθόνη (π.χ. 1360×768 με κλίμακα 125%): ο χώρος πηγαίνει στα δεδομένα.
     // Όσο χώρο αφήνει το μενού: στενή στήλη εικονιδίων ή ολόκληρο.
     property <bool> narrow: root.width < (root.mini ? 1014px : 1180px);
-    property <bool> short: root.height < 600px;
+    property <bool> short: root.room < 600px;
 
     // Μενού μόνο με εικονίδια, και η ετικέτα δίπλα σε αυτό που δείχνει το ποντίκι.
     in-out property <bool> compact;
@@ -95,7 +97,7 @@ export component AppWindow inherits Window {
     property <[string]> titles: ["Βιβλίο εσόδων", "Βιβλίο εξόδων", "Συνοπτικό βιβλίο", "Δήλωση ΦΠΑ (Φ2)", "Εταιρεία και βάση", "Πελάτες", "Προμηθευτές", "myDATA λοιπά", "Σχετικά με την εφαρμογή"];
     property <[int]> tones: [1, 2, 4, 3, 0, 1, 2, 7, 9];
     // Ο τίτλος μοιράζεται τη γραμμή με τα φίλτρα: κενός όπου δεν χωράει. Τον δείχνουν ήδη το μενού και το παράθυρο.
-    property <string> head: root.short || (root.page == 3 && root.width < (root.mini ? 1290px : 1456px)) || (root.narrow && (root.page == 2 || root.page == 5 || root.page == 6)) ? "" : root.titles[root.page];
+    property <string> head: root.short || (root.page == 3 && root.width < (root.mini ? 1290px : 1456px)) || (root.narrow && root.page == 2) || ((root.page == 5 || root.page == 6) && root.width < (root.mini ? 996px : 1162px)) ? "" : root.titles[root.page];
     in property <[string]> companies;
     in-out property <int> company: -1;
     // Το ComboBox γυρίζει στο 0 και με άδεια λίστα.
@@ -129,11 +131,10 @@ export component AppWindow inherits Window {
     in-out property <int> book-tab;
     in property <E3Page> e3;
 
-    in property <[string]> party-years;
-    in-out property <int> party-year;
     in-out property <string> party-search;
     in-out property <int> customer-place;
     in-out property <int> supplier-place;
+    in-out property <bool> party-open-only;
     in-out property <string> registry-user;
     in-out property <string> registry-password;
     callback save-registry();
@@ -219,6 +220,7 @@ export component AppWindow inherits Window {
     callback open-account(int);
     callback save-e3();
     callback save-f2();
+    callback save-parties();
     // έσοδα;, γραμμή (−1 σύνολο), στήλη (−1 καθαρή αξία)
     callback open-agreement(bool, int, int);
     callback fetch();
@@ -258,7 +260,7 @@ export component AppWindow inherits Window {
                 padding: root.mini ? 8px : 12px;
                 spacing: root.short ? 2px : 4px;
                 if root.width >= 960px: HorizontalLayout {
-                    if !root.mini: Text { horizontal-stretch: 1; text: "myDATA"; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+                    if !root.mini: Text { horizontal-stretch: 1; text: Frame.custom ? "" : "myDATA"; font-size: 20px; font-weight: 700; vertical-alignment: center; }
                     Rectangle {
                         width: 36px;
                         height: root.short ? 26px : 36px;
@@ -434,12 +436,12 @@ export component AppWindow inherits Window {
                 vertical-stretch: 1;
                 customers: root.page == 5;
                 narrow: root.narrow;
-                years: root.party-years;
-                year <=> root.party-year;
                 search <=> root.party-search;
                 customer-place <=> root.customer-place;
                 show-place: root.width >= 960px;
+                one-line: root.width >= (root.mini ? 850px : 1016px);
                 supplier-place <=> root.supplier-place;
+                open-only <=> root.party-open-only;
                 rows: root.party-rows;
                 total: root.party-total;
                 selected <=> root.party-selected;
@@ -454,6 +456,7 @@ export component AppWindow inherits Window {
                 picked(i, toggle, range) => { root.pick-party(i, toggle, range); }
                 pick-all => { root.pick-all-parties(); }
                 close-all => { root.open-closing(); }
+                save => { root.save-parties(); }
             }
             if root.page == 7: HistoryPage {
                 vertical-stretch: 1;
@@ -510,7 +513,7 @@ export component AppWindow inherits Window {
 
     if root.mini && root.hint != "": Rectangle {
         x: 56px;
-        y: root.hint-y - self.height / 2;
+        y: root.hint-y - Frame.bar - self.height / 2;
         width: hint-text.preferred-width + 20px;
         height: 28px;
         border-radius: 4px;

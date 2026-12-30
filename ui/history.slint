@@ -1,5 +1,6 @@
 import { Button, ComboBox, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Card, Cell, Chip, Col, FillButton, Tone, Value } from "common.slint";
+import { AppFrame, Frame } from "frame.slint";
 import { GridRow, Node, NodeGrid, NodeList, XmlView } from "windows.slint";
 import { Paper } from "paper.slint";
 import { DensePaper } from "dense.slint";
@@ -227,7 +228,7 @@ export component HistoryPage inherits VerticalLayout {
 }
 
 // Ανάλυση ενός MARK: κατάσταση, στοιχεία, διασυνδέσεις, και σε διπλή διαβίβαση η έγκυρη δίπλα.
-export component MarkWindow inherits Window {
+export component MarkWindow inherits AppFrame {
     in property <string> kind;
     in property <string> mark;
     in property <string> state;
@@ -260,12 +261,12 @@ export component MarkWindow inherits Window {
     callback download();
 
     title: root.kind + " " + root.mark + " — myDATA";
-    icon: @image-url("icon.png");
+    caption: root.kind + " " + root.mark;
+    accent: root.tone;
     preferred-width: 1040px;
-    preferred-height: 760px;
+    preferred-height: 760px + Frame.bar;
     min-width: 700px;
-    min-height: 460px;
-    background: Palette.background;
+    min-height: 460px + Frame.bar;
     VerticalLayout {
         x: 0px;
         padding: 10px;
@@ -317,7 +318,7 @@ export component MarkWindow inherits Window {
         }
         if root.links.length > 1: Text { text: "Σχετικά MARK, από το νεότερο"; font-weight: 600; }
         if root.links.length > 1: Card {
-            height: min(root.links.length, root.height < 600px ? 2 : 4) * 24px + 2px;
+            height: min(root.links.length, root.room < 600px ? 2 : 4) * 24px + 2px;
             clip: true;
             ListView {
                 x: 1px; y: 1px;
