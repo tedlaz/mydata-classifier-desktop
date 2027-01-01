@@ -95,12 +95,13 @@ jobs:
           name=mydata-desktop-$VERSION-linux-x64
 
           mkdir "$name"
-          cp "$bin" LICENSE README.md packaging/mydata-desktop.desktop "$name/"
+          cp "$bin" LICENSE README.md packaging/mydata-desktop.desktop packaging/mydata-desktop.xml "$name/"
           cp packaging/icon.png "$name/mydata-desktop.png"
           tar --owner=0 --group=0 -cJf "dist/$name.tar.xz" "$name"
 
           install -Dm755 "$bin" deb/usr/bin/mydata-desktop
           install -Dm644 packaging/mydata-desktop.desktop deb/usr/share/applications/mydata-desktop.desktop
+          install -Dm644 packaging/mydata-desktop.xml deb/usr/share/mime/packages/mydata-desktop.xml
           install -Dm644 packaging/icon.png deb/usr/share/icons/hicolor/256x256/apps/mydata-desktop.png
           install -Dm644 LICENSE deb/usr/share/doc/mydata-desktop/copyright
           mkdir deb/DEBIAN

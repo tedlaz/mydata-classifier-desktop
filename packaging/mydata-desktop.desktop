@@ -2,7 +2,8 @@
 Type=Application
 Name=myDATA Desktop
 Comment=Βιβλίο εσόδων-εξόδων myDATA, μόνο για ανάγνωση
-Exec=mydata-desktop
+Exec=mydata-desktop %f
+MimeType=application/x-mydata-desktop;
 Icon=mydata-desktop
 Terminal=false
 Categories=Office;Finance;

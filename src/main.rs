@@ -2149,6 +2149,14 @@ fn keep_layout(col: Col) {
     col.on_preview_set(|h| write_layout("preview", h.into()));
 }
 
+/// Το διάστημα των βιβλίων που άφησε ο χρήστης· αλλιώς από την αρχή του έτους έως σήμερα.
+fn saved_dates(saved: &serde_json::Value, today: NaiveDate) -> (NaiveDate, NaiveDate) {
+    let date = |key: &str| saved[key].as_str().and_then(|s| s.parse().ok());
+    let start = today.with_ordinal(1).expect("1η Ιανουαρίου");
+    let (from, to) = (date("from").unwrap_or(start), date("to").unwrap_or(today));
+    if from <= to { (from, to) } else { (start, today) }
+}
+
 /// Αν δεν γραφτεί, απλώς δεν θα το θυμάται: δεν αξίζει μήνυμα σε κάθε σύρσιμο.
 fn write_layout(key: &str, value: serde_json::Value) {
     let mut all = layout();
@@ -2157,11 +2165,46 @@ fn write_layout(key: &str, value: serde_json::Value) {
     let _ = std::fs::write(db::data_dir().join(LAYOUT), all.to_string());
 }
 
-/// Η βάση της εκκίνησης: το όρισμα (mydata-desktop.exe <βάση.db>), αλλιώς η τελευταία που άνοιξε, αλλιώς η προεπιλεγμένη.
+/// Η βάση της εκκίνησης: το όρισμα (mydata-desktop.exe <βάση.my>), αλλιώς η τελευταία που άνοιξε, αλλιώς η προεπιλεγμένη.
 /// Με MYDATA_DATA_DIR πάντα εκείνου του φακέλου.
 fn startup_database() -> PathBuf {
-    let last = || layout()["database"].as_str().filter(|_| std::env::var_os("MYDATA_DATA_DIR").is_none()).map(PathBuf::from);
+    let last = || layout()["database"].as_str().filter(|_| std::env::var_os("MYDATA_DATA_DIR").is_none()).map(PathBuf::from).map(renamed);
     std::env::args_os().nth(1).map(PathBuf::from).or_else(last).unwrap_or_else(db::default_path)
+}
+
+/// Βάση που από .db έγινε .my (από την εφαρμογή ή από τον χρήστη) βρίσκεται με το νέο της όνομα.
+fn renamed(path: PathBuf) -> PathBuf {
+    let new = path.with_extension(db::EXTENSION);
+    if !path.exists() && new.is_file() { new } else { path }
+}
+
+/// Διπλό κλικ σε .my ανοίγει την εφαρμογή. Δεν υπάρχει πρόγραμμα εγκατάστασης, άρα δηλώνεται μόνη της, για τον χρήστη μόνο
+/// (HKCU), την πρώτη φορά και όποτε αλλάξει θέση το .exe: αν μετά διαλέξεις άλλο πρόγραμμα για τα .my, δεν το ξαναπαίρνει.
+#[cfg(windows)]
+fn register_extension() {
+    use windows_sys::Win32::{System::Registry, UI::Shell};
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe = exe.to_string_lossy();
+    if layout()["registered"] == *exe {
+        return;
+    }
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let set = |key: &str, value: &str| {
+        let (key, value) = (wide(&format!("Software\\Classes\\{key}")), wide(value));
+        // SAFETY: και τα δύο κείμενα τελειώνουν σε 0 και ζουν ως το τέλος της κλήσης· το μέγεθος είναι σε byte.
+        unsafe {
+            Registry::RegSetKeyValueW(Registry::HKEY_CURRENT_USER, key.as_ptr(), std::ptr::null(), Registry::REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32) == 0
+        }
+    };
+    let done = set("myDATADesktop.Database", "Βάση myDATA")
+        && set("myDATADesktop.Database\\DefaultIcon", &format!("\"{exe}\",0"))
+        && set("myDATADesktop.Database\\shell\\open\\command", &format!("\"{exe}\" \"%1\""))
+        && set(&format!(".{}", db::EXTENSION), "myDATADesktop.Database");
+    if done {
+        // SAFETY: το SHCNE_ASSOCCHANGED δεν παίρνει ορίσματα.
+        unsafe { Shell::SHChangeNotify(Shell::SHCNE_ASSOCCHANGED as i32, Shell::SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
+        write_layout("registered", exe.as_ref().into());
+    }
 }
 
 fn remember_database(conn: &Connection) {
@@ -2431,8 +2474,9 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
     wire_calendar(ui.global());
     let view = Rc::new(RefCell::new(View::default()));
     let today = Local::now().date_naive();
-    ui.set_from(format!("01/01/{}", today.year()).into());
-    ui.set_to(today.format("%d/%m/%Y").to_string().into());
+    let (from, to) = saved_dates(&layout(), today);
+    ui.set_from(from.format("%d/%m/%Y").to_string().into());
+    ui.set_to(to.format("%d/%m/%Y").to_string().into());
     draw_f2(&ui);
     if let Some(like) = like {
         ui.set_from(like.get_from());
@@ -2442,6 +2486,16 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
         let st = state.borrow();
         fill_companies(&ui, &st, st.company(like).map_or(0, |c| c.id));
     }
+
+    let weak = ui.as_weak();
+    ui.on_date_edited(move |to| {
+        let ui = weak.unwrap();
+        // Μισογραμμένη ημερομηνία δεν αποθηκεύεται. «Έως» σήμερα: θα ακολουθεί το σήμερα.
+        if let Some(date) = parse_date(&if to { ui.get_to() } else { ui.get_from() }) {
+            let today = to && date == Local::now().date_naive();
+            write_layout(if to { "to" } else { "from" }, if today { serde_json::Value::Null } else { date.to_string().into() });
+        }
+    });
 
     let (weak, st, v) = (ui.as_weak(), state.clone(), view.clone());
     ui.on_reload(move || {
@@ -2825,11 +2879,11 @@ fn open_window(state: &Shared, like: Option<&AppWindow>) -> Result<AppWindow, sl
     ui.on_choose_database(move |new| {
         let (weak, current) = (weak.clone(), db::path(&st.borrow().conn));
         std::thread::spawn(move || {
-            let mut dialog = rfd::FileDialog::new().set_title(if new { "Νέα βάση" } else { "Άνοιγμα βάσης" }).add_filter("Βάση myDATA", &["db"]);
+            let mut dialog = rfd::FileDialog::new().set_title(if new { "Νέα βάση" } else { "Άνοιγμα βάσης" }).add_filter("Βάση myDATA", if new { &[db::EXTENSION][..] } else { &[db::EXTENSION, "db"] });
             if let Some(dir) = current.parent().filter(|d| d.is_dir()) {
                 dialog = dialog.set_directory(dir);
             }
-            let picked = if new { dialog.set_file_name("mydata.db").save_file() } else { dialog.pick_file() };
+            let picked = if new { dialog.set_file_name(format!("mydata.{}", db::EXTENSION)).save_file() } else { dialog.pick_file() };
             if let Some(path) = picked {
                 let _ = weak.upgrade_in_event_loop(move |ui| ui.invoke_open_database(path.to_string_lossy().as_ref().into(), new));
             }
@@ -2968,6 +3022,11 @@ fn main() -> Result<(), slint::PlatformError> {
         use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
         slint::BackendSelector::new().with_winit_window_attributes_hook(|a| a.with_undecorated_shadow(true)).select()?;
     }
+    #[cfg(windows)]
+    if !cfg!(debug_assertions) {
+        register_extension(); // όχι από το cargo run
+    }
+    db::rename_default();
     // Βάση που δεν ανοίγει (π.χ. παλιό σχήμα): η εφαρμογή ανοίγει άδεια, ώστε να μπορείς να ανοίξεις άλλη.
     let (conn, problem) = match db::open_squeezed(&startup_database()) {
         Ok(conn) => {
@@ -2990,7 +3049,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     drop(ui);
     let done = slint::run_event_loop(); // έως ότου κλείσει το τελευταίο παράθυρο
-    // Τα παράθυρα κρατούν το state, άρα δεν κλείνει μόνο του: το -wal ενσωματώνεται και το .db μένει πλήρες για αντιγραφή.
+    // Τα παράθυρα κρατούν το state, άρα δεν κλείνει μόνο του: το -wal ενσωματώνεται και το αρχείο μένει πλήρες για αντιγραφή.
     state.borrow_mut().conn = Connection::open_in_memory().expect("SQLite");
     done
 }
@@ -3072,6 +3131,18 @@ mod tests {
         }
         let over = |kept: Option<Vec<i32>>| over(model(vec![1, 2, 3]), kept).iter().collect::<Vec<_>>();
         assert_eq!([over(Some(vec![7, 8])), over(None), over(Some(vec![0; 4]))], [[7, 8, 3], [1, 2, 3], [1, 2, 3]]);
+    }
+
+    #[test]
+    fn remembered_dates() {
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let read = |s: &str| saved_dates(&serde_json::from_str(s).unwrap(), day("2027-03-05"));
+        let default = (day("2027-01-01"), day("2027-03-05"));
+        assert_eq!(read(r#"{"from":"2025-01-01","to":"2025-12-31"}"#), (day("2025-01-01"), day("2025-12-31")));
+        assert_eq!(read(r#"{"from":"2026-07-01","to":null}"#), (day("2026-07-01"), day("2027-03-05"))); // ακολουθεί το σήμερα
+        for bad in ["{}", r#"{"from":"x","to":5}"#, r#"{"to":"2026-12-31"}"#] {
+            assert_eq!(read(bad), default, "{bad}");
+        }
     }
 
     #[test]

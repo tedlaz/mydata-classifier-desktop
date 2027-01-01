@@ -31,6 +31,8 @@ skrifa = "0.50"
 # Αποθήκη κωδικών του συστήματος, για το «Να μη ζητείται ξανά».
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
+# Δήλωση της κατάληξης .my. Υπάρχει ήδη στο δέντρο, από το winit.
+windows-sys = { version = "0.61", features = ["Win32_System_Registry", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["apple-native"] }

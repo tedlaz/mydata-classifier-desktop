@@ -75,9 +75,32 @@ pub fn data_dir() -> PathBuf {
     base.join("myDATA Desktop")
 }
 
-/// Η βάση που φτιάχνεται μόνη της στην πρώτη εκκίνηση.
+/// Η κατάληξη των βάσεων της εφαρμογής: με αυτή ανοίγουν με διπλό κλικ. Και οι .db του mydata-classifier ανοίγουν κανονικά.
+pub const EXTENSION: &str = "my";
+
+/// Η βάση που φτιάχνεται μόνη της στην πρώτη εκκίνηση. Στον φάκελο του MYDATA_DATA_DIR, που είναι κοινός με το
+/// mydata-classifier, μένει το δικό του όνομα· το ίδιο όσο η παλιά mydata.db δεν έχει μετονομαστεί.
 pub fn default_path() -> PathBuf {
-    data_dir().join("mydata.db")
+    let old = data_dir().join("mydata.db");
+    let new = old.with_extension(EXTENSION);
+    if std::env::var_os("MYDATA_DATA_DIR").is_some() || (old.is_file() && !new.is_file()) { old } else { new }
+}
+
+/// Η προεπιλεγμένη mydata.db των παλιών εκδόσεων γίνεται mydata.my. Αν δεν γίνεται τώρα, ανοίγει όπως είναι.
+pub fn rename_default() {
+    let path = default_path();
+    if std::env::var_os("MYDATA_DATA_DIR").is_none() && path.extension().is_some_and(|e| e == "db") {
+        rename(&path);
+    }
+}
+
+fn rename(old: &Path) -> bool {
+    let new = old.with_extension(EXTENSION);
+    // Έξοδος από το WAL: το -wal ενσωματώνεται, και αποτυγχάνει αν έχει τη βάση ανοιχτή άλλο παράθυρο.
+    let alone = Connection::open_with_flags(old, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .and_then(|c| c.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get::<_, String>(0)))
+        .is_ok_and(|mode| mode == "delete");
+    alone && !new.exists() && std::fs::rename(old, new).is_ok()
 }
 
 /// Στήλες που διαβάζουμε ή γράφουμε. Παλαιότερη βάση χωρίς αυτές την αναβαθμίζει μόνο το mydata-classifier.
@@ -1133,6 +1156,24 @@ mod tests {
         let files = std::fs::read_dir(&dir).unwrap().count();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(files, 2); // ούτε αντίγραφα ούτε -wal
+    }
+
+    #[test]
+    fn renames_only_when_alone() {
+        let dir = std::env::temp_dir().join(format!("mydata μετονομασία {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, new) = (dir.join("mydata.db"), dir.join("mydata.my"));
+        let conn = create(&old).unwrap();
+        conn.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+        save_company(&conn, &Company { name: "Α".into(), ..Default::default() }).unwrap();
+        assert!(!rename(&old) && old.is_file() && !new.exists());
+        drop(conn);
+        assert!(rename(&old) && !old.exists());
+        assert_eq!(companies(&open(&new).unwrap()).unwrap()[0].name, "Α");
+        // Δεν πατά υπάρχουσα.
+        drop(create(&old).unwrap());
+        assert!(!rename(&old) && old.is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

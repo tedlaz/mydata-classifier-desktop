@@ -202,6 +202,8 @@ export component AppWindow inherits AppFrame {
     in property <bool> default-database;
 
     callback reload();
+    // Ο χρήστης άλλαξε το «Έως» (αλλιώς το «Από»).
+    callback date-edited(bool);
     callback forget-password();
     callback company-changed();
     callback new-window();
@@ -329,9 +331,9 @@ export component AppWindow inherits AppFrame {
                     if root.head != "": PageTitle { text: root.head; tone: root.tones[root.page]; }
                     LineEdit { horizontal-stretch: 1; accessible-label: "Αναζήτηση"; placeholder-text: "Αναζήτηση: επωνυμία, ΑΦΜ, αριθμός, τύπος, MARK"; text <=> root.search; edited => { root.reload(); } }
                     Text { text: "Από"; vertical-alignment: center; horizontal-stretch: 0; }
-                    DateField { label: "Από"; text <=> root.from; edited => { root.reload(); } }
+                    DateField { label: "Από"; text <=> root.from; edited => { root.date-edited(false); root.reload(); } }
                     Text { text: "Έως"; vertical-alignment: center; horizontal-stretch: 0; }
-                    DateField { label: "Έως"; text <=> root.to; edited => { root.reload(); } }
+                    DateField { label: "Έως"; text <=> root.to; edited => { root.date-edited(true); root.reload(); } }
                 }
                 VerticalLayout {
                     vertical-stretch: 1;
